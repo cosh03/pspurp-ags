@@ -241,6 +241,7 @@ size_t PSPTextureTile::memSize() const
 // 1 or 2: new (non render target) textures are stored at half size when the whole game is shown at 0.5x or less
 // (1280x720 on the 480x272 screen): a quarter of the memory and of the GE's texel reads, and a box-filtered image
 static int tex_reduce = 1;
+int psp_tex_reduce_hint = 1; // set by draw.cpp around texture creation of huge screen-door overlays
 
 // average of 4 texels of one 16-bit GE format (5551: transparent unless 2+ of the 4 are opaque)
 static inline uint16_t avg4(int psm, const uint16_t *p)
@@ -716,6 +717,9 @@ Texture *PSPGraphicsDriver::CreateTexture(int width, int height, int color_depth
         {
             t->psm = (txflags & kTxFlags_Opaque) ? GU_PSM_5650 : (color_depth == 32 ? GU_PSM_4444 : GU_PSM_5551);
             t->reduce = (tex_reduce > 1 && width >= 2 && height >= 2) ? tex_reduce : 1;
+            if (psp_tex_reduce_hint > t->reduce && color_depth == 16 && !(txflags & kTxFlags_Opaque) &&
+                width >= psp_tex_reduce_hint && height >= psp_tex_reduce_hint)
+                t->reduce = psp_tex_reduce_hint;
             // big 32-bit textures with alpha (lighting / vignette overlays: smooth gradients) keep 8 bits per
             // channel; 4444's 16 alpha levels band visibly there
             if (t->psm == GU_PSM_4444 && t->dataW() * t->dataH() >= 64 * 1024)
@@ -749,7 +753,12 @@ void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *
     {
         x0 = std::max(0, area->Left); y0 = std::max(0, area->Top);
         x1 = std::min(w, area->Right + 1); y1 = std::min(h, area->Bottom + 1);
-        if (tile->reduce > 1) { x0 &= ~1; y0 &= ~1; x1 = std::min(w, (x1 + 1) & ~1); y1 = std::min(h, (y1 + 1) & ~1); }
+        if (tile->reduce > 1)
+        {
+            const int r = tile->reduce;
+            x0 -= x0 % r; y0 -= y0 % r;
+            x1 = std::min(w, (x1 + r - 1) / r * r); y1 = std::min(h, (y1 + r - 1) / r * r);
+        }
         if (x0 >= x1 || y0 >= y1) return;
     }
     if (depth == 8)
@@ -799,6 +808,46 @@ void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *
             for (int y = y0; y < y1; ++y)
                 convert_row(bitmap->GetScanLine(y) + x0 * bpp, (uint16_t *)(tile->data + y * tile->stride * 2) + x0,
                     x1 - x0, depth, opaque, has_alpha);
+        }
+        else if (tile->reduce > 2)
+        {
+            // quarter size (huge screen-door overlays, see psp_tex_reduce_hint): average each r x r block;
+            // masked texels: colour of the opaque ones, alpha = their share (17 levels for 4x4)
+            const int r = tile->reduce, cw = x1 - x0, rr = r * r;
+            static std::vector<uint16_t> rows;
+            rows.resize((size_t)cw * r);
+            const bool row_alpha = mask_to_4444 ? false : has_alpha;
+            for (int y = y0 / r; y < (y1 + r - 1) / r; ++y)
+            {
+                for (int k = 0; k < r; ++k)
+                    convert_row(bitmap->GetScanLine(std::min(r * y + k, h - 1)) + x0 * bpp, rows.data() + (size_t)k * cw,
+                        cw, depth, opaque, row_alpha);
+                uint16_t *dst = (uint16_t *)(tile->data + y * tile->stride * 2) + x0 / r;
+                for (int x = 0; x < (cw + r - 1) / r; ++x)
+                {
+                    unsigned c0 = 0, c1 = 0, c2 = 0, c3 = 0, n = 0;
+                    for (int k = 0; k < r; ++k)
+                        for (int i = 0; i < r; ++i)
+                        {
+                            const uint16_t p = rows[(size_t)k * cw + std::min(r * x + i, cw - 1)];
+                            if (mask_to_4444)
+                            {
+                                if (p & 0x8000) { c0 += p & 0x1F; c1 += (p >> 5) & 0x1F; c2 += (p >> 10) & 0x1F; n++; }
+                            }
+                            else if (tile->psm == GU_PSM_5650)
+                            { c0 += p & 0x1F; c1 += (p >> 5) & 0x3F; c2 += p >> 11; }
+                            else
+                            { c0 += p & 0xF; c1 += (p >> 4) & 0xF; c2 += (p >> 8) & 0xF; c3 += p >> 12; }
+                        }
+                    if (mask_to_4444)
+                        dst[x] = n ? (uint16_t)((((c0 + n / 2) / n) >> 1) | ((((c1 + n / 2) / n) >> 1) << 4) |
+                            ((((c2 + n / 2) / n) >> 1) << 8) | (((n * 15 + rr / 2) / rr) << 12)) : 0;
+                    else if (tile->psm == GU_PSM_5650)
+                        dst[x] = (uint16_t)((c0 / rr) | ((c1 / rr) << 5) | ((c2 / rr) << 11));
+                    else
+                        dst[x] = (uint16_t)((c0 / rr) | ((c1 / rr) << 4) | ((c2 / rr) << 8) | ((c3 / rr) << 12));
+                }
+            }
         }
         else
         {
@@ -1188,7 +1237,7 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
         sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     const bool linear = (_smoothScaling && bmpToDraw->GetUseResampler() &&
         bmpToDraw->GetSizeToRender() != bmpToDraw->GetSize()) || (_currentBackbuffer && _currentBackbuffer->Linear && is_rt) ||
-        use_mip || (smooth && (scale_x < 0.95f || scale_y < 0.95f));
+        use_mip || (smooth && (scale_x < 0.95f || scale_y < 0.95f)) || tile->reduce > 2; // quarter-size overlays: always smooth
     if (linear)
         sceGuTexFilter(GU_LINEAR, GU_LINEAR);
 

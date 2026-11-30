@@ -1659,7 +1659,22 @@ IDriverDependantBitmap* recycle_render_target(IDriverDependantBitmap *ddb, int w
 // FIXME: make has_alpha and opaque properties of ObjTexture?!
 static void sync_object_texture(ObjTexture &obj, bool has_alpha = false, bool opaque = false)
 {
+#if AGS_PLATFORM_OS_PSP
+    // huge alpha sprites stored 16-bit with screen-door alpha by the app's card copy (32-bit would need one
+    // 8+ MB block): a quarter-size texture averages each 4x4 block back into 17 alpha levels (smooth glows)
+    {
+        const Bitmap *b = obj.Bmp.get();
+        if (!b && obj.SpriteID != UINT32_MAX && spriteset.DoesSpriteExist(obj.SpriteID)) b = spriteset[obj.SpriteID];
+        const bool screen_door = b && b->GetColorDepth() == 16 && obj.SpriteID != UINT32_MAX &&
+            (game.SpriteInfos[obj.SpriteID].Flags & SPF_HADALPHACHANNEL) &&
+            (int64_t)b->GetWidth() * b->GetHeight() >= 1200 * 1000;
+        AGS::Engine::PSPGE::psp_tex_reduce_hint = screen_door ? 4 : 1;
+    }
     obj.Ddb = recycle_ddb_sprite(obj.Ddb, obj.SpriteID, obj.Bmp.get(), has_alpha, opaque);
+    AGS::Engine::PSPGE::psp_tex_reduce_hint = 1;
+#else
+    obj.Ddb = recycle_ddb_sprite(obj.Ddb, obj.SpriteID, obj.Bmp.get(), has_alpha, opaque);
+#endif
 
     // Handle notification control block for the dynamic sprites
     if ((obj.SpriteID != UINT32_MAX) && game.SpriteInfos[obj.SpriteID].IsDynamicSprite())

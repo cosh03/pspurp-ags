@@ -301,6 +301,13 @@ void psp_reduce_room_masks()
     thisroom.RegionMask.reset(rg);
     thisroom.WalkAreaMask.reset(wa);
     thisroom.MaskResolution = 2;
+    // walkable areas' scaling bounds are in mask coordinates (get_area_scaling compares them with
+    // room_to_mask_coord(y)): halve them too, or scaling snaps instead of changing gradually
+    for (auto &wa : thisroom.WalkAreas)
+    {
+        if (wa.Top > 0) wa.Top /= 2;
+        if (wa.Bottom > 0) wa.Bottom /= 2;
+    }
     Debug::Printf(kDbgMsg_Info, "PSP: room masks kept at half size (mask resolution 2)");
 }
 #endif

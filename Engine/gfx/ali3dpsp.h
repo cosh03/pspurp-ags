@@ -38,6 +38,8 @@ enum { PSP_SCREEN_NEAREST = 0, PSP_SCREEN_SHARP, PSP_SCREEN_PIXEL, PSP_SCREEN_MO
 extern int psp_screen_mode;
 // a short text in the top-left corner for 2 s, drawn by the GE above the game
 void psp_screen_overlay(const char *text);
+// textures created while this is 4 are stored at quarter size (huge screen-door alpha overlays: smooth alpha)
+extern int psp_tex_reduce_hint;
 // update only a rectangle of a texture from its bitmap
 void psp_update_ddb_rect(IDriverDependantBitmap *ddb, const Common::Bitmap *bitmap, const Rect &area, bool has_alpha);
 
