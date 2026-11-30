@@ -70,26 +70,24 @@ static void push_key(bool down, eAGSKeyCode key)
     // these keys from SDL_KEYDOWN itself; nothing more needed.
 }
 
-static int target_index = -1;
+// L / R: when the cursor sits on a target, go to the previous / next one (wrapping);
+// otherwise to the target nearest the cursor
 static void jump_target(int dir)
 {
     int xy[2 * 64];
     int n = psp_collect_targets(xy, 64);
     if (n <= 0) return;
-    // order is left-to-right; pick the next one after the cursor's x (or the previous before it)
-    int best = -1;
-    if (dir > 0) {
-        for (int i = 0; i < n; i++)
-            if (xy[2 * i] > (int)cur_x + 1 || (xy[2 * i] == (int)cur_x && xy[2 * i + 1] > (int)cur_y + 1)) { best = i; break; }
-        if (best < 0) best = 0;
-    } else {
-        for (int i = n - 1; i >= 0; i--)
-            if (xy[2 * i] < (int)cur_x - 1 || (xy[2 * i] == (int)cur_x && xy[2 * i + 1] < (int)cur_y - 1)) { best = i; break; }
-        if (best < 0) best = n - 1;
+    int on = -1, nearest = 0;
+    long best = -1;
+    for (int i = 0; i < n; i++) {
+        long dx = xy[2 * i] - (long)cur_x, dy = xy[2 * i + 1] - (long)cur_y;
+        long d = dx * dx + dy * dy;
+        if (d <= 16 && on < 0) on = i;
+        if (best < 0 || d < best) { best = d; nearest = i; }
     }
-    target_index = best;
-    cur_x = (float)xy[2 * best];
-    cur_y = (float)xy[2 * best + 1];
+    int t = on >= 0 ? (on + dir + n) % n : nearest;
+    cur_x = (float)xy[2 * t];
+    cur_y = (float)xy[2 * t + 1];
 }
 
 extern "C" void psp_input_poll(void)

@@ -102,10 +102,6 @@ void AGSPSP::WriteStdErr(const char *fmt, ...)
     psp_log(buf);
 }
 
-// L/R target list; replaced by the real one in ac/psp_targets.cpp
-int psp_collect_targets(int *xy, int max) __attribute__((weak));
-int psp_collect_targets(int *, int) { return 0; }
-
 AGSPlatformDriver *AGSPlatformDriver::CreateDriver()
 {
     return new AGSPSP();

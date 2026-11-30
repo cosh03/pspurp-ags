@@ -13,8 +13,9 @@ OPT="-O2 -G0 -Wno-inline -DNDEBUG -fno-strict-aliasing -U__INT32_TYPE__ -D__INT3
   -DCMAKE_BUILD_TYPE=Release -DAGS_NO_VIDEO_PLAYER=OFF -DAGS_BUILTIN_PLUGINS=ON \
   -DSDLSOUND_DECODER_SHN=OFF -DSDLSOUND_DECODER_COREAUDIO=OFF \
   -DCMAKE_C_FLAGS_RELEASE="$OPT" -DCMAKE_CXX_FLAGS_RELEASE="$OPT" >/dev/null
+rm -f $B/EBOOT.PBP
 nice -n 10 cmake --build $B --target ags -j${JOBS:-10} "$@" 2>&1 | grep -E "error:|undefined reference|\*\*\*" | head -${ERRLINES:-40}
-test -f $B/EBOOT.PBP
+test -f $B/EBOOT.PBP || { echo "BUILD FAILED"; exit 1; }
 rm -rf $B/.chk && mkdir $B/.chk && (cd $B/.chk && unpack-pbp ../EBOOT.PBP >/dev/null)
 python3 PSP/check-imports.py $B/.chk/DATA.PSP psp-objdump | tail -3
 ls -l $B/EBOOT.PBP; psp-size $B/ags | tail -1

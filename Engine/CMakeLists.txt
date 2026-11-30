@@ -562,6 +562,7 @@ if (PSP)
         platform/psp/psp_system.cpp
         platform/psp/psp_system.h
         platform/psp/psp_input.cpp
+        ac/psp_targets.cpp
         gfx/ali3dpsp.cpp
         gfx/ali3dpsp.h
     )
