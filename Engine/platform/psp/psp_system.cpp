@@ -345,7 +345,7 @@ void psp_system_init(int *argc, char ***argv)
     int ac = *argc;
     char **av = *argv;
     if (ac > 0 && av[0] && av[0][0]) dir_of(own_dir, sizeof own_dir, av[0]);
-    if (ac > 1 && av[1] && av[1][0] && strncmp(av[1], "pspurp-return=", 14) && strncmp(av[1], "tuprp-return=", 13)) {
+    if (ac > 1 && av[1] && av[1][0] && strncmp(av[1], "pspurp-return=", 14)) {
         if (strchr(av[1], ':') || av[1][0] == '/') snprintf(game_dir, sizeof game_dir, "%s", av[1]);
         else snprintf(game_dir, sizeof game_dir, "%s/%s", own_dir, av[1]);
         if (ac > 2 && av[2] && av[2][0] && strcmp(av[2], "none")) snprintf(return_path, sizeof return_path, "%s", av[2]);

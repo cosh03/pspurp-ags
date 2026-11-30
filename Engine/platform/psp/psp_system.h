@@ -2,7 +2,7 @@
 //
 // PSP system layer for the AGS engine (PSPURP player "ags").
 //
-// Start modes (PSPURP launch protocol, tuprp-launcher/DESIGN.md section 2):
+// Start modes (PSPURP launch protocol, pspurp-launcher/DESIGN.md section 2):
 //   - standalone: no arguments, the game files sit next to the EBOOT; quitting goes to the XMB
 //   - argv[1] = game folder, argv[2] = EBOOT to start on quit ("none"/missing = XMB)
 // Quit = the game's own quit, HOME -> Yes (straight to the XMB), or L + R + Start held 1 s.

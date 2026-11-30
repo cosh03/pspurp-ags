@@ -1,4 +1,4 @@
-/* lastrun.log: the standard per-run log of every PSPURP player (format v1, tuprp-launcher/docs/lastrun.md).
+/* lastrun.log: the standard per-run log of every PSPURP player (format v1, pspurp-launcher/docs/lastrun.md).
  * One small file in the game's own folder, truncated at start; every line is appended with sceIoOpen/Write/Close
  * (no heap, no handle kept open) so it survives a hard power-off and an out-of-memory heap. No float printf
  * (newlib's dtoa allocates): pass tenths/ints. Same file in lovewrap-psp, fake08-psp, bitsy-psp, tic80-psp and
