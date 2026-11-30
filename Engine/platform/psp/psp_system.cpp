@@ -311,7 +311,7 @@ void psp_frame_tick(void)
 {
     frames++;
     SceUInt64 now = sceKernelGetSystemTimeWide();
-    if (!stat_t0) { stat_t0 = now; return; }
+    if (!stat_t0) { stat_t0 = now; lr_milestone("first_frame"); return; }
     if (now - stat_t0 >= 10000000ULL) {
         unsigned tenths_fps = (unsigned)((SceUInt64)frames * 10000000ULL / (now - stat_t0));
         char b[300];

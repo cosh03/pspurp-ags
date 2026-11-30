@@ -17,6 +17,7 @@
 //
 
 #include "main/game_file.h"
+#include "platform/psp/psp_milestone.h"
 #include "ac/common.h"
 #include "ac/character.h"
 #include "ac/dialogtopic.h"
@@ -183,9 +184,11 @@ HError load_game_file()
     HError err = (HError)OpenMainGameFileFromDefaultAsset(src, AssetMgr.get());
     if (!err)
         return err;
+    PSP_MILESTONE("game_file_open");
     err = (HError)ReadGameData(ents, std::move(src.InputStream), src.DataVersion, src.CompiledWith);
     if (!err)
         return err;
+    PSP_MILESTONE("game_file_read");
 
     //-------------------------------------------------------------------------
     // Data overrides: for compatibility mode and custom engine support
@@ -219,10 +222,12 @@ HError load_game_file()
     err = (HError)UpdateGameData(ents, src.DataVersion);
     if (!err)
         return err;
+    PSP_MILESTONE("game_data_updated");
     // Search the asset locations for old-style audio files and recreate clips array;
     // we do this separately after UpdateGameData, because this involves scanning enviroment.
     ScanOldStyleAudio(AssetMgr.get(), ents.Game, ents.Views, src.DataVersion);
     TryLoadGameScripts(ents);
+    PSP_MILESTONE("game_scripts");
     err = (HError)InitGameState(ents, src.DataVersion);
     if (!err)
         return err;

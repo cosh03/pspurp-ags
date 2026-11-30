@@ -35,6 +35,7 @@
 #include "gfx/ali3dexception.h"
 #include "main/game_run.h"
 #include "main/game_start.h"
+#include "platform/psp/psp_milestone.h"
 #include "media/audio/audio_system.h"
 #include "script/script.h"
 
@@ -109,11 +110,13 @@ void initialize_start_and_play_game(int override_start_room, const String &load_
         Debug::Printf(kDbgMsg_Info, "Engine initialization complete");
         Debug::Printf(kDbgMsg_Info, "Starting game");
 
+        PSP_MILESTONE("start");
         start_game_load_savegame_on_startup(load_save);
 
         // only start if not restored a save
         if (displayed_room < 0)
             start_game();
+        PSP_MILESTONE("first_room");
 
         RunGameUntilAborted();
 

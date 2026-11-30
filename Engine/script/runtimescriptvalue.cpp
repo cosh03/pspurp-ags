@@ -52,7 +52,7 @@ int16_t RuntimeScriptValue::ReadInt16() const
     case kScValStackPtr:
         if (RValue->Type == kScValData)
         {
-            return *(int16_t*)(GetRValuePtrWithOffset());
+            return AGS::Common::Memory::ReadInt16(GetRValuePtrWithOffset());
         }
         else
         {
@@ -71,7 +71,7 @@ int16_t RuntimeScriptValue::ReadInt16() const
     case kScValScriptObject:
         return this->ObjMgr->ReadInt16(this->Ptr, this->IValue);
     default:
-        return *((int16_t*)this->GetPtrWithOffset());
+        return AGS::Common::Memory::ReadInt16(this->GetPtrWithOffset());
     }
 }
 
@@ -82,7 +82,7 @@ int32_t RuntimeScriptValue::ReadInt32() const
     case kScValStackPtr:
         if (RValue->Type == kScValData)
         {
-            return *(int32_t*)(GetRValuePtrWithOffset());
+            return AGS::Common::Memory::ReadInt32(GetRValuePtrWithOffset());
         }
         else
         {
@@ -101,7 +101,7 @@ int32_t RuntimeScriptValue::ReadInt32() const
     case kScValScriptObject:
         return this->ObjMgr->ReadInt32(this->Ptr, this->IValue);
     default:
-        return *((int32_t*)this->GetPtrWithOffset());
+        return AGS::Common::Memory::ReadInt32(this->GetPtrWithOffset());
     }
 }
 
@@ -137,7 +137,7 @@ void RuntimeScriptValue::WriteInt16(int16_t val)
     case kScValStackPtr:
         if (RValue->Type == kScValData)
         {
-            *(int16_t*)(GetRValuePtrWithOffset()) = val;
+            AGS::Common::Memory::WriteInt16(GetRValuePtrWithOffset(), val);
         }
         else
         {
@@ -159,7 +159,7 @@ void RuntimeScriptValue::WriteInt16(int16_t val)
         this->ObjMgr->WriteInt16(this->Ptr, this->IValue, val);
         break;
     default:
-        *((int16_t*)this->GetPtrWithOffset()) = val;
+        AGS::Common::Memory::WriteInt16(this->GetPtrWithOffset(), val);
         break;
     }
 }
@@ -171,7 +171,7 @@ void RuntimeScriptValue::WriteInt32(int32_t val)
     case kScValStackPtr:
         if (RValue->Type == kScValData)
         {
-            *(int32_t*)(GetRValuePtrWithOffset()) = val;
+            AGS::Common::Memory::WriteInt32(GetRValuePtrWithOffset(), val);
         }
         else
         {
@@ -193,7 +193,7 @@ void RuntimeScriptValue::WriteInt32(int32_t val)
         this->ObjMgr->WriteInt32(this->Ptr, this->IValue, val);
         break;
     default:
-        *((int32_t*)this->GetPtrWithOffset()) = val;
+        AGS::Common::Memory::WriteInt32(this->GetPtrWithOffset(), val);
         break;
     }
 }

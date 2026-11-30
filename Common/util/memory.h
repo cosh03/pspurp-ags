@@ -57,12 +57,7 @@ namespace Memory
     inline int16_t ReadInt16(const void *ptr)
     {
     #if defined (MEMORY_STRICT_ALIGNMENT)
-        const uint8_t *b = (const uint8_t *)ptr;
-        #if defined (BITBYTE_BIG_ENDIAN)
-            return (b[0] << 8) | b[1];
-        #else
-            return (b[1] << 8) | b[0];
-        #endif
+        int16_t v; memcpy(&v, ptr, sizeof(v)); return v;
     #else
         return *(int16_t*)ptr;
     #endif
@@ -82,12 +77,7 @@ namespace Memory
     inline int32_t ReadInt32(const void *ptr)
     {
     #if defined (MEMORY_STRICT_ALIGNMENT)
-        const uint8_t *b = (const uint8_t *)ptr;
-        #if defined (BITBYTE_BIG_ENDIAN)
-            return (b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3];
-        #else
-            return (b[3] << 24) | (b[2] << 16) | (b[1] << 8) | b[0];
-        #endif
+        int32_t v; memcpy(&v, ptr, sizeof(v)); return v;
     #else
         return *(int32_t*)ptr;
     #endif
@@ -96,14 +86,7 @@ namespace Memory
     inline int64_t ReadInt64(const void *ptr)
     {
     #if defined (MEMORY_STRICT_ALIGNMENT)
-        const uint8_t *b = (const uint8_t *)ptr;
-        #if defined (BITBYTE_BIG_ENDIAN)
-            return ((uint64_t)b[0] << 56) | ((uint64_t)b[1] << 48) | ((uint64_t)b[2] << 40) | ((uint64_t)b[3] << 32) |
-                   (b[4] << 24) | (b[5] << 16) | (b[6] << 8) | b[7];
-        #else
-            return ((uint64_t)b[7] << 56) | ((uint64_t)b[6] << 48) | ((uint64_t)b[5] << 40) | ((uint64_t)b[4] << 32) |
-                   (b[3] << 24) | (b[2] << 16) | (b[1] << 8) | b[0];
-        #endif
+        int64_t v; memcpy(&v, ptr, sizeof(v)); return v;
     #else
         return *(int64_t*)ptr;
     #endif
@@ -112,14 +95,7 @@ namespace Memory
     inline void WriteInt16(void *ptr, int16_t value)
     {
     #if defined (MEMORY_STRICT_ALIGNMENT)
-        uint8_t *b = (uint8_t *)ptr;
-        #if defined (BITBYTE_BIG_ENDIAN)
-            b[0] = (uint8_t)(value >> 8);
-            b[1] = (uint8_t)(value);
-        #else
-            b[1] = (uint8_t)(value >> 8);
-            b[0] = (uint8_t)(value);
-        #endif
+        memcpy(ptr, &value, sizeof(value));
     #else
         *(int16_t*)ptr = value;
     #endif
@@ -143,18 +119,7 @@ namespace Memory
     inline void WriteInt32(void *ptr, int32_t value)
     {
     #if defined (MEMORY_STRICT_ALIGNMENT)
-        uint8_t *b = (uint8_t *)ptr;
-        #if defined (BITBYTE_BIG_ENDIAN)
-            b[0] = (uint8_t)(value >> 24);
-            b[1] = (uint8_t)(value >> 16);
-            b[2] = (uint8_t)(value >> 8);
-            b[3] = (uint8_t)(value);
-        #else
-            b[3] = (uint8_t)(value >> 24);
-            b[2] = (uint8_t)(value >> 16);
-            b[1] = (uint8_t)(value >> 8);
-            b[0] = (uint8_t)(value);
-        #endif
+        memcpy(ptr, &value, sizeof(value));
     #else
         *(int32_t*)ptr = value;
     #endif
@@ -163,26 +128,7 @@ namespace Memory
     inline void WriteInt64(void *ptr, int64_t value)
     {
     #if defined (MEMORY_STRICT_ALIGNMENT)
-        uint8_t *b = (uint8_t *)ptr;
-        #if defined (BITBYTE_BIG_ENDIAN)
-            b[0] = (uint8_t)(value >> 56);
-            b[1] = (uint8_t)(value >> 48);
-            b[2] = (uint8_t)(value >> 40);
-            b[3] = (uint8_t)(value >> 32);
-            b[4] = (uint8_t)(value >> 24);
-            b[5] = (uint8_t)(value >> 16);
-            b[6] = (uint8_t)(value >> 8);
-            b[7] = (uint8_t)(value);
-        #else
-            b[7] = (uint8_t)(value >> 56);
-            b[6] = (uint8_t)(value >> 48);
-            b[5] = (uint8_t)(value >> 40);
-            b[4] = (uint8_t)(value >> 32);
-            b[3] = (uint8_t)(value >> 24);
-            b[2] = (uint8_t)(value >> 16);
-            b[1] = (uint8_t)(value >> 8);
-            b[0] = (uint8_t)(value);
-        #endif
+        memcpy(ptr, &value, sizeof(value));
     #else
         *(int64_t*)ptr = value;
     #endif

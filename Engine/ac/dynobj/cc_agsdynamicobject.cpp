@@ -13,6 +13,7 @@
 //=============================================================================
 #include "ac/dynobj/cc_agsdynamicobject.h"
 #include <string.h> // memcpy
+#include "util/memory.h"
 #include "util/memory_compat.h"
 #include "util/memorystream.h"
 
@@ -50,17 +51,17 @@ uint8_t CCBasicObject::ReadInt8(const void *address, intptr_t offset)
 
 int16_t CCBasicObject::ReadInt16(const void *address, intptr_t offset)
 {
-    return *(const int16_t*)(static_cast<const uint8_t*>(address) + offset);
+    return AGS::Common::Memory::ReadInt16(static_cast<const uint8_t*>(address) + offset);
 }
 
 int32_t CCBasicObject::ReadInt32(const void *address, intptr_t offset)
 {
-    return *(const int32_t*)(static_cast<const uint8_t*>(address) + offset);
+    return AGS::Common::Memory::ReadInt32(static_cast<const uint8_t*>(address) + offset);
 }
 
 float CCBasicObject::ReadFloat(const void *address, intptr_t offset)
 {
-    return *(const float*)(static_cast<const uint8_t*>(address) + offset);
+    float v; memcpy(&v, static_cast<const uint8_t*>(address) + offset, sizeof(v)); return v;
 }
 
 void CCBasicObject::Write(void *address, intptr_t offset, const uint8_t *src, size_t size)
@@ -75,17 +76,17 @@ void CCBasicObject::WriteInt8(void *address, intptr_t offset, uint8_t val)
 
 void CCBasicObject::WriteInt16(void *address, intptr_t offset, int16_t val)
 {
-    *(int16_t*)(static_cast<uint8_t*>(address) + offset) = val;
+    AGS::Common::Memory::WriteInt16(static_cast<uint8_t*>(address) + offset, val);
 }
 
 void CCBasicObject::WriteInt32(void *address, intptr_t offset, int32_t val)
 {
-    *(int32_t*)(static_cast<uint8_t*>(address) + offset) = val;
+    AGS::Common::Memory::WriteInt32(static_cast<uint8_t*>(address) + offset, val);
 }
 
 void CCBasicObject::WriteFloat(void *address, intptr_t offset, float val)
 {
-    *(float*)(static_cast<uint8_t*>(address) + offset) = val;
+    memcpy(static_cast<uint8_t*>(address) + offset, &val, sizeof(val));
 }
 
 

@@ -17,6 +17,7 @@
 //
 
 #include "platform/platform.h"
+#include "platform/psp/psp_milestone.h"
 #if AGS_PLATFORM_OS_PSP
 #include "platform/psp/psp_prefetch.h"
 #endif
@@ -606,6 +607,7 @@ HError engine_init_sprites()
         return new Error(String::FromFormat("Failed to open spriteset file '%s'.",
             SpriteFile::DefaultSpriteFileName.GetCStr()));
     }
+    PSP_MILESTONE("sprite_file_open");
     auto index_file = AssetMgr->OpenAsset(SpriteFile::DefaultSpriteIndexName);
 #if AGS_PLATFORM_OS_PSP
     {
@@ -1235,8 +1237,10 @@ int initialize_engine(const ConfigTree &startup_opts)
 
     //-----------------------------------------------------
     // Install backend
+    PSP_MILESTONE("engine");
     if (!engine_init_backend())
         return EXIT_ERROR;
+    PSP_MILESTONE("backend");
 
     //-----------------------------------------------------
     // Connect to the external debugger, if required;
@@ -1258,6 +1262,7 @@ int initialize_engine(const ConfigTree &startup_opts)
 
     if (!engine_init_gamedata())
         return EXIT_ERROR;
+    PSP_MILESTONE("gamedata_found");
 
     // Test if need to run built-in setup program (where available)
     if (!justTellInfo && justRunSetup)
@@ -1278,6 +1283,7 @@ int initialize_engine(const ConfigTree &startup_opts)
         return EXIT_NORMAL;
     }
 
+    PSP_MILESTONE("config");
     set_our_eip(-190);
 
     //-----------------------------------------------------
@@ -1290,7 +1296,9 @@ int initialize_engine(const ConfigTree &startup_opts)
 
     set_our_eip(-192);
 
+    PSP_MILESTONE("speech_pak");
     engine_locate_audio_pak();
+    PSP_MILESTONE("audio_pak");
 
     set_our_eip(-193);
 
@@ -1301,6 +1309,7 @@ int initialize_engine(const ConfigTree &startup_opts)
 
     set_our_eip(-194);
 
+    PSP_MILESTONE("asset_libs");
     engine_init_fonts();
 
     set_our_eip(-195);
@@ -1313,7 +1322,9 @@ int initialize_engine(const ConfigTree &startup_opts)
 
     set_our_eip(-198);
 
+    PSP_MILESTONE("input");
     engine_init_audio();
+    PSP_MILESTONE("audio");
 
     set_our_eip(-199);
 
@@ -1329,6 +1340,7 @@ int initialize_engine(const ConfigTree &startup_opts)
     int res = engine_load_game_data();
     if (res != 0)
         return res;
+    PSP_MILESTONE("game_data");
 
     set_our_eip(-189);
 
@@ -1348,8 +1360,10 @@ int initialize_engine(const ConfigTree &startup_opts)
     engine_adjust_for_rotation_settings();
 
     // Attempt to initialize graphics mode
+    PSP_MILESTONE("gfx_mode");
     if (!engine_try_set_gfxmode_any(usetup.Display))
         return EXIT_ERROR;
+    PSP_MILESTONE("gfx_ready");
 
     // Configure game window after renderer was initialized
     engine_setup_window();
@@ -1359,6 +1373,7 @@ int initialize_engine(const ConfigTree &startup_opts)
     sys_window_show_cursor(false); // hide the system cursor
 
     show_preload();
+    PSP_MILESTONE("preload_shown");
     HError err = engine_init_sprites();
     if (!err)
     {
@@ -1370,8 +1385,10 @@ int initialize_engine(const ConfigTree &startup_opts)
         ccSetDebugLogging(true);
 
     // TODO: move *init_game_settings to game init code unit
+    PSP_MILESTONE("sprites");
     engine_init_game_settings();
     engine_prepare_to_start_game();
+    PSP_MILESTONE("game_start");
 
     initialize_start_and_play_game(override_start_room, loadSaveGameOnStartup);
 

@@ -371,7 +371,7 @@ public:
             {
             case kScValData:
                 // read from the stack memory buffer
-                return RuntimeScriptValue().SetInt32(*(int32_t*)(GetRValuePtrWithOffset()));
+                return RuntimeScriptValue().SetInt32(AGS::Common::Memory::ReadInt32(GetRValuePtrWithOffset()));
             default:
                 // return the stack entry itself
                 return *RValue;
@@ -397,7 +397,7 @@ public:
         case kScValPluginArg:
         case kScValData:
         case kScValStringLiteral:
-            return RuntimeScriptValue().SetInt32(*(int32_t*)this->GetPtrWithOffset());
+            return RuntimeScriptValue().SetInt32(AGS::Common::Memory::ReadInt32(this->GetPtrWithOffset()));
         default:
             assert(false);
             return {};
@@ -419,7 +419,7 @@ public:
             {
             case kScValData:
                 // write into the stack memory buffer
-                *(int32_t*)(GetRValuePtrWithOffset()) = rval.IValue;
+                AGS::Common::Memory::WriteInt32(GetRValuePtrWithOffset(), rval.IValue);
                 break;
             default:
                 // write into the stack entry
@@ -457,7 +457,7 @@ public:
         }
         case kScValPluginArg:
         case kScValData:
-            *((int32_t*)this->GetPtrWithOffset()) = rval.IValue;
+            AGS::Common::Memory::WriteInt32(this->GetPtrWithOffset(), rval.IValue);
             break;
         default:
             assert(false);
