@@ -654,13 +654,13 @@ void graphics_mode_shutdown()
 }
 
 #if AGS_PLATFORM_OS_PSP
-// --- PSP screen modes: Select+L cycles Sharp (fill) -> Pixel-perfect -> Nearest (fill); remembered per game in
+// --- PSP screen modes: Select+L cycles Nearest (fill, default) -> Sharp (fill) -> Pixel-perfect; remembered per game in
 // screen.cfg in the game folder (written only on a change). See gfx/ali3dpsp.cpp for the drawing side.
 #include "gfx/ali3dpsp.h"
 #include "platform/psp/psp_system.h"
 #include "util/file.h"
 
-static const char *psp_screen_ids[] = { "sharp", "pixel", "nearest" };
+static const char *psp_screen_ids[] = { "nearest", "sharp", "pixel" }; // PSP_SCREEN_* order
 
 static void psp_screen_apply(bool announce)
 {
@@ -695,7 +695,7 @@ extern "C" void psp_screen_load(void)
             if (text.CompareNoCase(psp_screen_ids[i]) == 0)
                 psp_screen_mode = i;
     }
-    if (psp_screen_mode != PSP_SCREEN_SHARP)
+    if (psp_screen_mode != PSP_SCREEN_NEAREST)
         psp_screen_apply(false);
 }
 

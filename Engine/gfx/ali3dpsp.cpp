@@ -1053,10 +1053,10 @@ void PSPGraphicsDriver::RenderAndPresent(bool clearDrawListAfterwards)
 }
 
 // --- screen modes -------------------------------------------------------------------
-// Sharp: the native frame is copied ceil(scale) times bigger with nearest, then that copy is drawn to the
+// Nearest (default): fill with nearest (the original look). Sharp: the native frame is copied ceil(scale) times bigger with nearest, then that copy is drawn to the
 // screen rect with linear filtering (even pixels, soft only at pixel edges). Pixel-perfect: the engine uses
 // an integer render frame (kFrame_Round), drawn with nearest. Nearest: fill with nearest (the old look).
-int psp_screen_mode = PSP_SCREEN_SHARP;
+int psp_screen_mode = PSP_SCREEN_NEAREST; // owner: nearest fill looks best for pixel art
 static char overlay_text[64];
 static unsigned overlay_until;
 static bool overlay_on, overlay_dirty;

@@ -34,7 +34,7 @@ namespace PSPGE
 {
 
 // screen modes (Select+L cycles them, see platform/psp/psp_input.cpp and main/graphics_mode.cpp)
-enum { PSP_SCREEN_SHARP = 0, PSP_SCREEN_PIXEL, PSP_SCREEN_NEAREST, PSP_SCREEN_MODES };
+enum { PSP_SCREEN_NEAREST = 0, PSP_SCREEN_SHARP, PSP_SCREEN_PIXEL, PSP_SCREEN_MODES }; // cycle order, default first
 extern int psp_screen_mode;
 // a short text in the top-left corner for 2 s, drawn by the GE above the game
 void psp_screen_overlay(const char *text);
