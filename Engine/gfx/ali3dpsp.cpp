@@ -299,6 +299,51 @@ static inline uint32_t avg4_8888(const uint32_t *p)
         (((asum + 2) >> 2) << 24);
 }
 
+// Transparent texels get the colour of an opaque neighbour (alpha stays 0). The GE filters colour and alpha
+// separately (not premultiplied), so with linear filtering a black transparent neighbour darkened the edge of
+// every cut-out: dark lines along walk-behind pillars and sprite outlines in Smooth mode.
+static void bleed_transparent(PSPTextureTile *t, int col0, int col1, int row0, int row1)
+{
+    const int W = t->dataW(), H = t->dataH();
+    row0 = std::max(0, row0 - 1); row1 = std::min(H, row1 + 1);
+    col0 = std::max(0, col0 - 1); col1 = std::min(W, col1 + 1);
+    if (t->psm == GU_PSM_8888)
+    {
+        for (int y = row0; y < row1; ++y)
+        {
+            uint32_t *r = (uint32_t *)(t->data + (size_t)y * t->stride * 4);
+            const uint32_t *up = y > 0 ? r - t->stride : nullptr, *dn = y + 1 < H ? r + t->stride : nullptr;
+            for (int x = col0; x < col1; ++x)
+            {
+                if (r[x] >> 24) continue;
+                uint32_t c = 0;
+                if (x > 0 && (r[x - 1] >> 24)) c = r[x - 1];
+                else if (x + 1 < W && (r[x + 1] >> 24)) c = r[x + 1];
+                else if (up && (up[x] >> 24)) c = up[x];
+                else if (dn && (dn[x] >> 24)) c = dn[x];
+                r[x] = c & 0xFFFFFF;
+            }
+        }
+        return;
+    }
+    const uint16_t amask = t->psm == GU_PSM_5551 ? 0x8000 : 0xF000;
+    for (int y = row0; y < row1; ++y)
+    {
+        uint16_t *r = (uint16_t *)(t->data + (size_t)y * t->stride * 2);
+        const uint16_t *up = y > 0 ? r - t->stride : nullptr, *dn = y + 1 < H ? r + t->stride : nullptr;
+        for (int x = col0; x < col1; ++x)
+        {
+            if (r[x] & amask) continue;
+            uint16_t c = 0;
+            if (x > 0 && (r[x - 1] & amask)) c = r[x - 1];
+            else if (x + 1 < W && (r[x + 1] & amask)) c = r[x + 1];
+            else if (up && (up[x] & amask)) c = up[x];
+            else if (dn && (dn[x] & amask)) c = dn[x];
+            r[x] = c & ~amask;
+        }
+    }
+}
+
 // one 32-bit AGS row to GE 8888; fully transparent texels become 0 (no magenta / colour fringes when filtered)
 static void convert_row_8888(const uint8_t *line, uint32_t *dst, int w, bool has_alpha)
 {
@@ -425,7 +470,13 @@ void PSPGraphicsDriver::InitGe()
     sceGuDisable(GU_CULL_FACE);
     sceGuDisable(GU_CLIP_PLANES);
     sceGuDisable(GU_LIGHTING);
-    sceGuDisable(GU_DITHER);
+    // ordered dithering into the 16-bit frame buffer: blended / filtered colours (light pools, fades,
+    // shrunk images) show far less banding; exact 16-bit texture colours are unaffected
+    {
+        static ScePspIMatrix4 dith = { { -4, 0, -3, 1 }, { 2, -2, 3, -1 }, { -3, 1, -4, 0 }, { 3, -1, 2, -2 } };
+        sceGuSetDither(&dith);
+        sceGuEnable(GU_DITHER);
+    }
     sceGuShadeModel(GU_FLAT);
     sceGuEnable(GU_TEXTURE_2D);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
@@ -728,6 +779,9 @@ Texture *PSPGraphicsDriver::CreateTexture(int width, int height, int color_depth
             // 2x2 block becomes alpha (antialiased edges; screen-door alpha patterns become real alpha)
             if (t->psm == GU_PSM_5551 && t->reduce > 1)
                 t->psm = GU_PSM_4444;
+            // quarter-size screen-door overlays: 8888, alpha smoothed over neighbouring blocks (see upload)
+            if (t->psm == GU_PSM_4444 && t->reduce > 2 && color_depth == 16)
+                t->psm = GU_PSM_8888;
             t->stride = (t->dataW() + 7) & ~7;
         }
         t->data = tex_alloc(t->memSize());
@@ -766,6 +820,67 @@ void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *
         tile->psm = GU_PSM_T8;
         for (int y = y0; y < y1; ++y)
             memcpy(tile->data + y * tile->stride + x0, bitmap->GetScanLine(y) + x0, x1 - x0);
+    }
+    else if (tile->psm == GU_PSM_8888 && depth == 16 && tile->reduce > 2)
+    {
+        // quarter-size screen-door overlay (a 16-bit masked image whose alpha is an ordered on/off pattern):
+        // each r x r block's opaque share is only one of r*r+1 levels (17 for 4x4), which bands as visible
+        // rings in smooth light pools. Count opaque texels per block, then smooth the counts over the
+        // neighbouring blocks (1-2-1 both ways) into 8-bit alpha; colour = average of the opaque texels.
+        const int r = tile->reduce, W = tile->dataW(), H = tile->dataH();
+        const int bx0 = std::max(0, x0 / r - 1), bx1 = std::min(W, (x1 + r - 1) / r + 1);
+        const int by0 = std::max(0, y0 / r - 1), by1 = std::min(H, (y1 + r - 1) / r + 1);
+        const int bw = bx1 - bx0, bh = by1 - by0, px0 = bx0 * r, pw = std::min(w, bx1 * r) - px0;
+        static std::vector<uint16_t> rows;
+        static std::vector<uint8_t> cnt;
+        rows.resize((size_t)pw * r);
+        cnt.resize((size_t)bw * bh);
+        for (int by = by0; by < by1; ++by)
+        {
+            for (int k = 0; k < r; ++k)
+                convert_row(bitmap->GetScanLine(std::min(r * by + k, h - 1)) + px0 * 2, rows.data() + (size_t)k * pw,
+                    pw, 16, false, false);
+            const bool inner = by >= y0 / r && by < (y1 + r - 1) / r;
+            uint32_t *dst = (uint32_t *)(tile->data + (size_t)by * tile->stride * 4);
+            for (int bx = bx0; bx < bx1; ++bx)
+            {
+                unsigned c0 = 0, c1 = 0, c2 = 0, n = 0;
+                for (int k = 0; k < r; ++k)
+                    for (int i = 0; i < r; ++i)
+                    {
+                        const uint16_t p = rows[(size_t)k * pw + std::min((bx - bx0) * r + i, pw - 1)];
+                        if (p & 0x8000) { c0 += p & 0x1F; c1 += (p >> 5) & 0x1F; c2 += (p >> 10) & 0x1F; n++; }
+                    }
+                cnt[(size_t)(by - by0) * bw + (bx - bx0)] = (uint8_t)n;
+                if (inner && bx >= x0 / r && bx < (x1 + r - 1) / r)
+                    dst[bx] = n ? ((((c0 * 255 + n * 15) / (n * 31))) | ((((c1 * 255 + n * 15) / (n * 31))) << 8) |
+                        ((((c2 * 255 + n * 15) / (n * 31))) << 16)) : 0;
+            }
+        }
+        const int rr = r * r;
+        for (int by = std::max(by0, y0 / r); by < std::min(by1, (y1 + r - 1) / r); ++by)
+        {
+            uint32_t *dst = (uint32_t *)(tile->data + (size_t)by * tile->stride * 4);
+            const int ry = by - by0;
+            const uint8_t *cu = &cnt[(size_t)std::max(0, ry - 1) * bw], *cm = &cnt[(size_t)ry * bw],
+                *cd = &cnt[(size_t)std::min(bh - 1, ry + 1) * bw];
+            for (int bx = std::max(bx0, x0 / r); bx < std::min(bx1, (x1 + r - 1) / r); ++bx)
+            {
+                const int xm = bx - bx0, xl = std::max(0, xm - 1), xr = std::min(bw - 1, xm + 1);
+                const unsigned sum = cu[xl] + 2 * cu[xm] + cu[xr] + 2 * (cm[xl] + 2 * cm[xm] + cm[xr]) +
+                    cd[xl] + 2 * cd[xm] + cd[xr]; // 0 .. 16 * rr
+                const unsigned a = (sum * 255 + 8 * rr) / (16 * rr);
+                uint32_t c = dst[bx] & 0xFFFFFF;
+                if (cm[xm] == 0 && a) // empty block made partly opaque by its neighbours: borrow their colour
+                {
+                    if (cm[xl]) c = dst[bx0 + xl] & 0xFFFFFF;
+                    else if (cm[xr]) c = dst[bx0 + xr] & 0xFFFFFF;
+                    else if (cu[xm] && by > 0) c = dst[bx - (int)tile->stride] & 0xFFFFFF;
+                    else if (cd[xm] && by + 1 < H) c = dst[bx + tile->stride] & 0xFFFFFF;
+                }
+                dst[bx] = c | (a << 24);
+            }
+        }
     }
     else if (tile->psm == GU_PSM_8888 && depth == 32)
     {
@@ -871,6 +986,9 @@ void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *
             }
         }
     }
+    if (tile->psm != GU_PSM_T8 && tile->psm != GU_PSM_5650)
+        bleed_transparent(tile, x0 / tile->reduce, (x1 + tile->reduce - 1) / tile->reduce,
+            y0 / tile->reduce, (y1 + tile->reduce - 1) / tile->reduce);
     if ((uintptr_t)tile->data < 0x40000000u)
         sceKernelDcacheWritebackRange(tile->data, tile->memSize());
     tile->dirty = true;
@@ -1253,12 +1371,19 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
         for (int u0 = 0; u0 < tw; u0 += STRIP)
         {
             const int cols = std::min(STRIP, tw - u0);
-            const uint8_t *tbp = base + (size_t)v0 * tstride * bpp + (size_t)u0 * bpp;
-            // declared 128 wide: linear filtering reads the next strip's texels, not a clamped edge
+            // linear filtering: the texture window starts 16 bytes before the strip (texel addresses must be
+            // 16-byte aligned), so the strip's first texels blend with the real previous ones instead of a
+            // clamped edge; declared 128 wide, the last ones blend with the next strip's. Without the left
+            // margin every strip seam showed as a thin line once quarter-size overlays were magnified (aeaf28c).
+            const int lead = (linear && u0 > 0) ? 16 / bpp : 0;
+            const uint8_t *tbp = base + (size_t)v0 * tstride * bpp + (size_t)(u0 - lead) * bpp;
             sceGuTexImage(0, linear ? 128 : 64, tex_h, tstride, tbp);
             const float xa = sx0 + u0 * dxdu, xb = sx0 + (u0 + cols) * dxdu;
             GeVertex *v = (GeVertex *)sceGuGetMemory(2 * sizeof(GeVertex));
-            float ua = 0.f, ub = (float)cols, va = 0.f, vb = (float)rows;
+            // linear: at the image's own right / bottom edge stop half a texel short, so filtering never reads
+            // the stride padding or the row below the data
+            const float ins_u = (linear && u0 + cols >= tw) ? 0.5f : 0.f, ins_v = (linear && v0 + rows >= th) ? 0.5f : 0.f;
+            float ua = (float)lead, ub = (float)(lead + cols) - ins_u, va = 0.f, vb = (float)rows - ins_v;
             float x0 = xa, x1 = xb, y0 = ya, y1 = yb;
             if (x1 < x0) { std::swap(x0, x1); std::swap(ua, ub); }
             if (y1 < y0) { std::swap(y0, y1); std::swap(va, vb); }
