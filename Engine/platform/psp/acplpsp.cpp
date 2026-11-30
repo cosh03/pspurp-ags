@@ -18,6 +18,7 @@
 #include "util/path.h"
 
 namespace AGS { namespace Engine { namespace PSPGE { extern int psp_ge_vram_cache; } } }
+extern "C" int psp_vorbis_use_stb; // SDL_sound_vorbis_tremor.c
 using namespace AGS::Common;
 using namespace AGS::Engine;
 
@@ -68,6 +69,10 @@ void AGSPSP::ReadConfiguration(ConfigTree &cfg)
             for (const auto &item : sec.second)
                 CfgWriteString(cfg, sec.first, item.first, item.second);
     AGS::Engine::PSPGE::psp_ge_vram_cache = CfgReadInt(cfg, "graphics", "psp_vram_cache", 1);
+    // Ogg Vorbis decoder: SDL_sound's stb_vorbis (float, default: ~20% cheaper than Tremor in PPSSPP) or Tremor
+    // (integer) with [sound] vorbis=tremor, for A/B tests on hardware
+    psp_vorbis_use_stb = CfgReadString(cfg, "sound", "vorbis").CompareNoCase("tremor") != 0;
+    lr_printf("audio", "vorbis=%s", psp_vorbis_use_stb ? "stb_vorbis" : "tremor");
 }
 
 void AGSPSP::DisplayAlert(const char *text, ...)

@@ -18,6 +18,14 @@ static long lr_size;
 static int lr_on, lr_done, lr_err;
 static unsigned long long lr_t0;
 static char lr_buf[2600];
+/* Rolling log: header, milestones, notes and errors are kept in RAM too (lr_keep). Stats / event lines are only
+ * appended; after LR_ROTATE of them the file is renamed to lastrun.1.log and a new lastrun.log starts with the kept
+ * lines, so the two files always hold the header, the milestones and the last 60-120 stats lines, logging never
+ * stops, and every line is on the card as soon as it is written (one rotation every ~30 min at one line / 30 s). */
+#define LR_ROTATE 60
+static char lr_keep[8192];
+static int lr_keep_len, lr_stat_lines, lr_rotations;
+static void lr_rotate(void);
 
 unsigned lr_tenths(void) {
 	if (!lr_on) return 0;
@@ -50,7 +58,34 @@ void lr_line(const char *key, const char *value) {
 	}
 	if (*v && budget <= 0) { memcpy(lr_buf + n, " ...", 4); n += 4; }
 	lr_buf[n++] = '\n';
+	const int is_stat = !strcmp(key, "stats") || !strcmp(key, "event");
+	if (is_stat && lr_stat_lines >= LR_ROTATE) lr_rotate();
 	lr_write(lr_buf, n);
+	if (is_stat) lr_stat_lines++;
+	else if (lr_keep_len + n <= (int)sizeof lr_keep) { memcpy(lr_keep + lr_keep_len, lr_buf, n); lr_keep_len += n; }
+}
+
+static void lr_rotate(void) {
+	/* new file first (lastrun.new), then lastrun.log -> lastrun.1.log, then lastrun.new -> lastrun.log */
+	char p_new[310], p_old[310];
+	snprintf(p_new, sizeof p_new, "%.290s.new", lr_path);
+	snprintf(p_old, sizeof p_old, "%s", lr_path);
+	char *dot = strrchr(p_old, '.');
+	if (!dot) return;
+	snprintf(dot, sizeof p_old - (dot - p_old), ".1.log");
+	SceUID fd = sceIoOpen(p_new, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+	if (fd < 0) { lr_stat_lines = 0; return; }
+	sceIoWrite(fd, lr_keep, lr_keep_len);
+	char b[96];
+	int n = snprintf(b, sizeof b, "log=rotation %d t=%u.%u (older stats in lastrun.1.log)\n", ++lr_rotations,
+		lr_tenths() / 10, lr_tenths() % 10);
+	sceIoWrite(fd, b, n);
+	sceIoClose(fd);
+	sceIoRemove(p_old);
+	sceIoRename(lr_path, p_old);
+	sceIoRename(p_new, lr_path);
+	lr_size = lr_keep_len + n;
+	lr_stat_lines = 0;
 }
 
 void lr_printf(const char *key, const char *fmt, ...) {
@@ -76,6 +111,13 @@ void lr_start(const char *path, const char *player, const char *version, const c
 	if (fd < 0) return;
 	sceIoClose(fd);
 	lr_on = 1; lr_size = 0; lr_done = 0;
+	lr_keep_len = 0; lr_stat_lines = 0; lr_rotations = 0;
+	{
+		char p1[310];
+		snprintf(p1, sizeof p1, "%s", lr_path);
+		char *dot = strrchr(p1, '.');
+		if (dot) { snprintf(dot, sizeof p1 - (dot - p1), ".1.log"); sceIoRemove(p1); }
+	}
 	lr_line("lastrun", "1");
 	lr_line("player", player);
 	lr_line("version", version);
@@ -96,7 +138,6 @@ void lr_milestone(const char *name) {
 }
 
 void lr_stats(const char *pairs) {
-	if (lr_size > 6 * 1024) return;
 	unsigned t = lr_tenths();
 	lr_printf("stats", "t=%u.%u %s", t / 10, t % 10, pairs);
 }

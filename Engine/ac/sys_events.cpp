@@ -363,6 +363,9 @@ void ags_drop_next_inputevent()
         g_inputEvtQueue.pop_front();
 }
 
+// state of simulated keys (see push_sdl_key_event); index 0 = SDL_SCANCODE_UNKNOWN stays false
+static bool sim_key_down[SDL_NUM_SCANCODES];
+
 bool ags_iskeydown(eAGSKeyCode ags_key)
 {
     // old input handling: update key state in realtime
@@ -376,6 +379,9 @@ bool ags_iskeydown(eAGSKeyCode ags_key)
     SDL_Scancode scan[3];
     if (!ags_key_to_sdl_scan(ags_key, scan))
         return false;
+    // keys pushed with ags_simulate_keydown (PSP buttons) are not in SDL's state array: track them here
+    if (sim_key_down[scan[0]] || sim_key_down[scan[1]] || sim_key_down[scan[2]])
+        return true;
     return (state[scan[0]] || state[scan[1]] || state[scan[2]]);
 }
 
@@ -419,6 +425,8 @@ void push_sdl_key_event(eAGSKeyCode ags_key, Uint32 sdl_event)
     SDL_Scancode scan[3];
     if (!ags_key_to_sdl_scan(ags_key, scan))
         return;
+    if (scan[0] != SDL_SCANCODE_UNKNOWN)
+        sim_key_down[scan[0]] = (sdl_event == SDL_KEYDOWN);
     // Push a key event to the event queue; note that this won't affect the key states array
     SDL_Event sdlevent = {};
     sdlevent.type = sdl_event;

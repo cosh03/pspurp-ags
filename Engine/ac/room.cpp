@@ -39,6 +39,7 @@
 #include "ac/region.h"
 #include "ac/sys_events.h"
 #include "ac/room.h"
+#include "platform/psp/psp_prof.h"
 #include "ac/roomobject.h"
 #include "ac/roomstatus.h"
 #include "ac/screen.h"
@@ -568,6 +569,9 @@ HError LoadRoom(const String &filename, RoomStruct *room, AssetManager *mgr, boo
 // forchar = playerchar on NewRoom, or NULL if restore saved game
 void load_new_room(int newnum, CharacterInfo *forchar)
 {
+#if AGS_PLATFORM_OS_PSP
+    struct RoomProf { unsigned t0 = psp_prof_now(); ~RoomProf() { psp_prof_add(PSP_PROF_ROOM, t0); } } room_prof;
+#endif
     debug_script_log("Loading room %d", newnum);
 
     String room_filename;

@@ -192,10 +192,20 @@ extern "C" void psp_input_poll(void)
         push_key(true, eAGSKeyCodeTab);
         push_key(false, eAGSKeyCodeTab);
     }
-    if (pressed & PSP_CTRL_SQUARE) push_key(true, eAGSKeyCodeSpace);
-    if (released & PSP_CTRL_SQUARE) push_key(false, eAGSKeyCodeSpace);
-    if (pressed & PSP_CTRL_TRIANGLE) push_key(true, eAGSKeyCodeReturn);
-    if (released & PSP_CTRL_TRIANGLE) push_key(false, eAGSKeyCodeReturn);
+    // Select+Square = F5 (save), Select+Triangle = F7 (restore): the usual AGS keys, for games that use them
+    static eAGSKeyCode square_key = eAGSKeyCodeSpace, triangle_key = eAGSKeyCodeReturn;
+    if (pressed & PSP_CTRL_SQUARE) {
+        square_key = select_held ? eAGSKeyCodeF5 : eAGSKeyCodeSpace;
+        if (select_held) select_chord = true;
+        push_key(true, square_key);
+    }
+    if (released & PSP_CTRL_SQUARE) push_key(false, square_key);
+    if (pressed & PSP_CTRL_TRIANGLE) {
+        triangle_key = select_held ? eAGSKeyCodeF7 : eAGSKeyCodeReturn;
+        if (select_held) select_chord = true;
+        push_key(true, triangle_key);
+    }
+    if (released & PSP_CTRL_TRIANGLE) push_key(false, triangle_key);
     prev_buttons = b;
 }
 

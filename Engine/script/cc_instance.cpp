@@ -33,6 +33,53 @@
 
 using namespace AGS::Common;
 using namespace AGS::Common::Memory;
+
+#if AGS_PLATFORM_OS_PSP
+// Script API cost per function (PSP stats): time and calls per engine function the scripts call, so a script-heavy
+// stats window can name the engine functions it spent its time in (psp_api_prof_report, psp_system.cpp).
+#include "platform/psp/psp_prof.h"
+namespace {
+struct PspApiEntry { const void *ptr = nullptr; RuntimeScriptValue rv; unsigned us = 0, n = 0; };
+PspApiEntry psp_api_tab[256];
+}
+static void psp_api_prof_add(const RuntimeScriptValue &fn, unsigned us)
+{
+    const void *key = fn.Ptr;
+    unsigned h = ((uintptr_t)key >> 2) & 255u;
+    for (int i = 0; i < 256; i++, h = (h + 1) & 255u)
+    {
+        PspApiEntry &e = psp_api_tab[h];
+        if (e.ptr == key) { e.us += us; e.n++; return; }
+        if (!e.ptr) { e.ptr = key; e.rv = fn; e.us = us; e.n = 1; return; }
+    }
+}
+// "name:ms/calls" of the 3 costliest functions since the last call, then reset
+extern "C" void psp_api_prof_report(char *out, int size)
+{
+    int top[3] = { -1, -1, -1 };
+    for (int i = 0; i < 256; i++)
+    {
+        if (!psp_api_tab[i].ptr) continue;
+        for (int k = 0; k < 3; k++)
+            if (top[k] < 0 || psp_api_tab[i].us > psp_api_tab[top[k]].us)
+            {
+                for (int m = 2; m > k; m--) top[m] = top[m - 1];
+                top[k] = i;
+                break;
+            }
+    }
+    int n = 0;
+    out[0] = 0;
+    for (int k = 0; k < 3 && top[k] >= 0 && n < size; k++)
+    {
+        const PspApiEntry &e = psp_api_tab[top[k]];
+        String name = simp.FindName(e.rv);
+        n += snprintf(out + n, size - n, "%s%s:%ums/%u", k ? " " : "", name.IsEmpty() ? "?" : name.GetCStr(),
+            e.us / 1000, e.n);
+    }
+    for (auto &e : psp_api_tab) e = PspApiEntry();
+}
+#endif
 using namespace AGS::Engine;
 
 
@@ -1326,6 +1373,13 @@ ccInstError ccInstance::Run(int32_t curpc)
             }
 
             RuntimeScriptValue return_value;
+#if AGS_PLATFORM_OS_PSP
+            struct ApiProf {
+                const RuntimeScriptValue fn; const unsigned t0;
+                explicit ApiProf(const RuntimeScriptValue &f) : fn(f), t0(psp_prof_now()) {}
+                ~ApiProf() { psp_api_prof_add(fn, psp_prof_now() - t0); }
+            } api_prof(reg1);
+#endif
 
             if (reg1.Type == kScValPluginFunction)
             {

@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #include <malloc.h>
 #include <SDL.h>
@@ -30,6 +31,8 @@ extern "C" {
 #include "platform/psp/psp_exec.h"
 }
 #include <pwd.h>
+
+extern int displayed_room; // engine global (C++ linkage), for the stats / event lines
 
 PSP_MODULE_INFO("PSPURP AGS", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -276,6 +279,52 @@ static void terminate_handler()
     fatal_screen(b);
 }
 
+// saves/ in the game folder is AGS's save dir ([misc] user_data_dir). AGS only creates folders below an existing
+// base, so a missing saves/ made it fall back to the game folder itself (saves outside saves/, which the app does
+// not back up). Create it, and move save files an older run left in the game folder into it.
+static void psp_prepare_saves_dir(void)
+{
+    char sd[300];
+    snprintf(sd, sizeof sd, "%s/saves", game_dir);
+    sceIoMkdir(sd, 0777);
+    // names first: files are not moved while the folder is open for listing
+    static char names[32][64];
+    int count = 0;
+    SceUID d = sceIoDopen(game_dir);
+    if (d < 0) return;
+    SceIoDirent e;
+    memset(&e, 0, sizeof e);
+    while (count < 32 && sceIoDread(d, &e) > 0) {
+        const char *n = e.d_name;
+        if (!FIO_S_ISDIR(e.d_stat.st_mode) && strlen(n) < 64 &&
+            ((!strncasecmp(n, "agssave.", 8) && strlen(n) > 8) || !strcasecmp(n, "playersettings.dat")))
+            snprintf(names[count++], 64, "%s", n);
+        memset(&e, 0, sizeof e);
+    }
+    sceIoDclose(d);
+    int moved = 0;
+    for (int i = 0; i < count; i++) {
+        char from[300], to[300];
+        snprintf(from, sizeof from, "%s/%s", game_dir, names[i]);
+        snprintf(to, sizeof to, "%s/%s", sd, names[i]);
+        SceIoStat st;
+        if (sceIoGetstat(to, &st) >= 0) continue; // saves/ has its own copy: leave both alone
+        if (sceIoRename(from, to) >= 0) { moved++; continue; }
+        // the memory stick may refuse a rename across folders: copy, then remove the original
+        SceUID fi = sceIoOpen(from, PSP_O_RDONLY, 0), fo = -1;
+        int ok = fi >= 0 && (fo = sceIoOpen(to, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777)) >= 0;
+        static char cbuf[16384];
+        int r;
+        while (ok && (r = sceIoRead(fi, cbuf, sizeof cbuf)) > 0)
+            ok = sceIoWrite(fo, cbuf, r) == r;
+        if (fi >= 0) sceIoClose(fi);
+        if (fo >= 0) sceIoClose(fo);
+        if (ok) { sceIoRemove(from); moved++; }
+        else if (fo >= 0) sceIoRemove(to);
+    }
+    if (moved) lr_printf("note", "moved %d save file(s) from the game folder into saves/", moved);
+}
+
 static char *ags_argv[8];
 static char arg_game[300];
 
@@ -307,6 +356,7 @@ void psp_system_init(int *argc, char ***argv)
     const char *gname = strrchr(game_dir, '/');
     lr_start(lp, "ags", AGS_PSP_VERSION, gname ? gname + 1 : game_dir, game_dir, return_path);
     lr_printf("mem", "heap_kb=%u big_region_kb=%u", lr_heap_kb_value(), big_kb);
+    psp_prepare_saves_dir();
 
     snprintf(lp, sizeof lp, "%s/debuglog", game_dir);
     SceIoStat st;
@@ -400,10 +450,11 @@ void psp_frame_tick(void)
         char b[768];
 #define MS(x) per_frame_tenths_ms(x, n) / 10, per_frame_tenths_ms(x, n) % 10
         snprintf(b, sizeof b,
-            "fps=%u.%u worst_ms=%u ms_script=%u.%u ms_state=%u.%u ms_audiosync=%u.%u ms_update_other=%u.%u ms_scene=%u.%u ms_upload=%u.%u ms_ge=%u.%u ms_gesync=%u.%u "
+            "fps=%u.%u worst_ms=%u room=%d ms_roomload=%u.%u ms_script=%u.%u ms_state=%u.%u ms_audiosync=%u.%u ms_update_other=%u.%u ms_scene=%u.%u ms_upload=%u.%u ms_ge=%u.%u ms_gesync=%u.%u "
             "ms_vsync=%u.%u ms_wait=%u.%u ms_sprload=%u.%u audio_pct=%u mix_pct=%u mix_calls=%u spr_loads=%u spr_kb=%u spr_ms=%u "
             "spr_cache_kb=%u/%u spr_hit_pct=%u heap_free_kb=%u heap_top_kb=%u big_kb=%u/%u big_maxblk_kb=%u big_fallbacks=%u objs=%u/%u %s",
-            tenths_fps / 10, tenths_fps % 10, worst_us / 1000, MS(us[PSP_PROF_SCRIPT]), MS(us[PSP_PROF_STATE]),
+            tenths_fps / 10, tenths_fps % 10, worst_us / 1000, displayed_room, MS(us[PSP_PROF_ROOM]),
+            MS(us[PSP_PROF_SCRIPT] > us[PSP_PROF_ROOM] ? us[PSP_PROF_SCRIPT] - us[PSP_PROF_ROOM] : 0), MS(us[PSP_PROF_STATE]),
             MS(us[PSP_PROF_ASYNC]), MS(update), MS(scene), MS(us[PSP_PROF_UPLOAD]),
             MS(us[PSP_PROF_GE]), MS(us[PSP_PROF_GESYNC]), MS(us[PSP_PROF_VSYNC]), MS(us[PSP_PROF_WAIT]),
             MS(us[PSP_PROF_SPRLOAD]), (unsigned)((SceUInt64)us[PSP_PROF_AUDIO] * 100 / wall),
@@ -412,6 +463,19 @@ void psp_frame_tick(void)
             total > used ? total - used : 0, largest, big_used, big_size, big_largest, big_fb, obj_alive, obj_slots, pf);
 #undef MS
         lr_stats(b);
+        // script-heavy window: name the engine functions the scripts spent their time in
+        {
+            char top[200];
+            psp_api_prof_report(top, sizeof top);
+            const unsigned script_us = us[PSP_PROF_SCRIPT] > us[PSP_PROF_ROOM] ? us[PSP_PROF_SCRIPT] - us[PSP_PROF_ROOM] : 0;
+            if (n && script_us / n >= 15000u)
+                lr_printf("event", "t=%u.%u script_ms=%u room=%d top=%s", lr_tenths() / 10, lr_tenths() % 10,
+                    script_us / n / 1000, displayed_room, top);
+        }
+        // a short event line for a bad window, to tie drops to game moments
+        if (worst_us > 500000u || tenths_fps < 300u)
+            lr_printf("event", "t=%u.%u slow fps=%u.%u worst_ms=%u room=%d", lr_tenths() / 10, lr_tenths() % 10,
+                tenths_fps / 10, tenths_fps % 10, worst_us / 1000, displayed_room);
         if (log_on) psp_log(b);
         frames = 0;
         worst_us = 0;

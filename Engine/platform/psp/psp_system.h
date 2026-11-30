@@ -45,6 +45,8 @@ void psp_prof_set_objects_info(void (*fn)(unsigned *alive, unsigned *slots));
 void psp_set_memory_release(void (*fn)(void));
 // screen modes (main/graphics_mode.cpp): Select+L cycles them; the saved one is applied after the gfx mode is set
 void psp_screen_cycle(void);
+// script API cost: "name:ms/calls" of the 3 costliest engine functions called by scripts since the last call
+void psp_api_prof_report(char *out, int size);
 void psp_screen_load(void);
 // heap top chunk + heap not yet taken by sbrk (KB): a block this big is surely available
 unsigned psp_heap_largest_kb(void);

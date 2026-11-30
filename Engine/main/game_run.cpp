@@ -59,6 +59,9 @@
 #include "main/engine.h"
 #include "main/game_run.h"
 #include "platform/psp/psp_prof.h"
+#if AGS_PLATFORM_OS_PSP
+#include "platform/psp/psp_system.h"
+#endif
 #include "main/update.h"
 #include "media/audio/audio_system.h"
 #include "platform/base/agsplatformdriver.h"
@@ -675,6 +678,13 @@ static void check_keyboard_controls()
     // Use backward-compatible combined key for special controls,
     // because game variables may store old-style key + mod codes
     const eAGSKeyCode agscombokey = AGSKeyToScriptKey(ki.CompatKey);
+#if AGS_PLATFORM_OS_PSP
+    // key path diagnostics in agsdebug.log (only with a "debuglog" file in the game folder)
+    if (psp_log_enabled())
+        psp_log(String::FromFormat("key %d: ignoring=%d text_overlay=%d wait=%d inside_script=%d paused=%d room=%d",
+            agskey, (int)play.IsIgnoringInput(), play.text_overlay_on, play.wait_counter, inside_script,
+            IsGamePaused(), displayed_room).GetCStr());
+#endif
 
     // Suggest a key to the plugins 
     if (pl_run_plugin_hooks(kPluginEvt_KeyPress, agskey)) {
@@ -772,6 +782,10 @@ static void check_keyboard_controls()
     {
         const int agskeymod = ki.Mod;
         debug_script_log("Running on_key_press keycode %d, mod %d", agskey, agskeymod);
+#if AGS_PLATFORM_OS_PSP
+        if (psp_log_enabled())
+            psp_log(String::FromFormat("key %d: on_key_press", agskey).GetCStr());
+#endif
         setevent(AGSEvent_Script(kTS_KeyPress, agskey, agskeymod));
     }
     if (!old_keyhandle && (ki.UChar > 0))

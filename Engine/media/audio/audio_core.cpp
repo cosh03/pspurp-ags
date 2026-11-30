@@ -17,6 +17,9 @@
 #endif
 #include "media/audio/audio_core.h"
 #include "platform/psp/psp_prof.h"
+#if AGS_PLATFORM_OS_PSP
+#include <pspthreadman.h>
+#endif
 #include <math.h>
 #include <condition_variable>
 #include <mutex>
@@ -234,6 +237,9 @@ static void audio_core_entry()
 {
 #if AGS_PLATFORM_OS_PSP
     psp_thread_init();
+    // PSP threads of equal priority do not time-slice: at the main thread's priority this thread only ran when
+    // the main loop blocked, so a busy frame starved the decoder (stuttering music). It sleeps most of the time.
+    sceKernelChangeThreadPriority(0, 0x18);
 #endif
     std::unique_lock<std::mutex> lk(g_acore.mixer_mutex_m);
 

@@ -20,6 +20,7 @@
 //=============================================================================
 #ifndef __AGS_EE_MEDIA__OPENALSOURCE_H
 #define __AGS_EE_MEDIA__OPENALSOURCE_H
+#include "platform/platform.h"
 #include <deque>
 #include "media/audio/audiodefines.h"
 #include "media/audio/openal.h"
@@ -34,7 +35,12 @@ class OpenAlSource
 {
 public:
     // Max sound buffers to queue before/during processing
+#if AGS_PLATFORM_OS_PSP
+    // more decoded audio queued per source: the decoder thread can be held up by the main thread on the PSP
+    static const ALuint MaxQueue = 3;
+#else
     static const ALuint MaxQueue = 2;
+#endif
 
     // Initializes Al source for the given format; if there's no direct format equivalent
     // found, setups a resampler.

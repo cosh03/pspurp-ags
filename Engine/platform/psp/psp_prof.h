@@ -29,6 +29,7 @@ enum {
     PSP_PROF_ASYNC,   // game update: syncing the audio system with the game loop
     PSP_PROF_MIX,     // SDL audio callback (mojoAL mixing), part of PSP_PROF_AUDIO
     PSP_PROF_MIXN,    // number of SDL audio callbacks (a count, not microseconds)
+    PSP_PROF_ROOM,    // room loading (load_new_room: room file, backgrounds, room scripts); inside SCRIPT
     PSP_PROF_N
 };
 extern volatile unsigned psp_prof_us[PSP_PROF_N];
