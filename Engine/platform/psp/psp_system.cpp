@@ -124,8 +124,21 @@ static void psp_log_thread_stacks(void)
     lr_printf("stacks_kb", "free/size%s", out);
 }
 
+// startup trace: every change of the engine's code position (set_our_eip) until the first frame, at most 150
+// lines, so a hardware death between milestones still shows where the main thread was
+extern void (*psp_eip_hook)(int eip);
+static void psp_eip_trace(int eip)
+{
+    static int lines = 0;
+    if (++lines > 150) { psp_eip_hook = nullptr; return; }
+    const unsigned t = lr_tenths();
+    lr_printf("eip", "%d t=%u.%u heap_used_kb=%u", eip, t / 10, t % 10, psp_heap_used_kb());
+}
+
 void psp_milestone(const char *name)
 {
+    if (!strcmp(name, "start")) psp_eip_hook = psp_eip_trace;
+    if (!strcmp(name, "first_frame")) psp_eip_hook = nullptr;
     const unsigned t = lr_tenths();
     lr_printf("milestone", "%s t=%u.%u heap_used_kb=%u", name, t / 10, t % 10, psp_heap_used_kb());
     static bool first_frame_seen = false;
@@ -306,6 +319,8 @@ extern "C" SceUID __wrap_sceKernelCreateThread(const char *name, SceKernelThread
 {
     if (name && stack < 256 * 1024 && (!strncmp(name, "SDLAudio", 8) || !strncmp(name, "pthread", 7)))
         stack = 256 * 1024;
+    else if (stack < 64 * 1024) // every other thread of ours (callbacks, input, timer, prefetch): at least 64 KB
+        stack = 64 * 1024;
     return __real_sceKernelCreateThread(name, entry, prio, stack, attr, opt);
 }
 
@@ -625,7 +640,7 @@ void psp_frame_tick(void)
     SceUInt64 now = sceKernelGetSystemTimeWide();
     if (!stat_t0) {
         oom_breakdown = log_mem_breakdown;
-        stat_t0 = now; lr_milestone("first_frame");
+        stat_t0 = now; lr_milestone("first_frame"); psp_eip_hook = nullptr;
         for (int i = 0; i < PSP_PROF_N; i++) psp_prof_us[i] = 0;
         return;
     }

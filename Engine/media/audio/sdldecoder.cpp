@@ -94,15 +94,23 @@ bool SDLDecoder::Open(float pos_ms)
     }
 
     SoundSampleUniquePtr sample{};
+#if AGS_PLATFORM_OS_PSP
+    // 16-bit samples (24-bit WAVs etc. converted by SDL_sound), own channel count and rate
+    Sound_AudioInfo want_info;
+    want_info.format = AUDIO_S16SYS; want_info.channels = 0; want_info.rate = 0;
+    Sound_AudioInfo *want = &want_info;
+#else
+    Sound_AudioInfo *want = nullptr;
+#endif
     if (_rwops)
     {
         sample = SoundSampleUniquePtr(Sound_NewSample(_rwops,
-            _sampleExt.GetCStr(), nullptr, SampleDefaultBufferSize));
+            _sampleExt.GetCStr(), want, SampleDefaultBufferSize));
     }
     else
     {
         sample = SoundSampleUniquePtr(Sound_NewSampleFromMem(
-            _sampleData->data(), _sampleData->size(), _sampleExt.GetCStr(), nullptr, SampleDefaultBufferSize));
+            _sampleData->data(), _sampleData->size(), _sampleExt.GetCStr(), want, SampleDefaultBufferSize));
     }
     if (!sample)
     {
@@ -112,6 +120,12 @@ bool SDLDecoder::Open(float pos_ms)
     }
 
     _sample = std::move(sample);
+#if AGS_PLATFORM_OS_PSP
+    _rsActive = _sample->desired.format == AUDIO_S16SYS && (_sample->desired.channels == 1 || _sample->desired.channels == 2)
+        && _sample->desired.rate > 0 && _sample->desired.rate != (Uint32)PspMixRate;
+    _rsStep = _rsActive ? (uint32_t)((((uint64_t)_sample->desired.rate << 16) + PspMixRate / 2) / PspMixRate) : 0;
+    _rsPos = 1u << 16; _rsPrev[0] = _rsPrev[1] = 0;
+#endif
     int dur = Sound_GetDuration(_sample.get()); // may return -1 for unknown
     _durationMs = dur > 0 ? static_cast<float>(dur) : 0.f;
     _posBytes = 0u;
@@ -168,8 +182,41 @@ SoundBufferPtr SDLDecoder::GetData()
             }
         }
     } while (!_EOS && (sz == 0));
-    return SoundBufferPtr(_sample->buffer, sz, old_pos,
-        SoundHelper::MillisecondsFromBytes(sz, _sample->desired.format, _sample->desired.channels, _sample->desired.rate));
+    const float dur_ms = SoundHelper::MillisecondsFromBytes(sz, _sample->desired.format, _sample->desired.channels, _sample->desired.rate);
+    if (_rsActive && sz > 0)
+    {
+        const size_t out_frames = Resample((const int16_t *)_sample->buffer, sz / (2 * _sample->desired.channels));
+        return SoundBufferPtr(_rsOut.data(), out_frames * 2 * _sample->desired.channels, old_pos, dur_ms);
+    }
+    return SoundBufferPtr(_sample->buffer, sz, old_pos, dur_ms);
+}
+
+// linear interpolation between source frames; frame 0 is the last frame of the previous chunk (_rsPrev)
+size_t SDLDecoder::Resample(const int16_t *in, size_t frames)
+{
+    const int ch = _sample->desired.channels;
+    _rsOut.resize(((uint64_t)frames << 16) / _rsStep * ch + 4 * ch);
+    int16_t *out = _rsOut.data();
+    size_t n = 0;
+    const size_t cap = _rsOut.size() / ch;
+    uint32_t pos = _rsPos;
+    while (n < cap)
+    {
+        const uint32_t ip = pos >> 16;
+        if (ip + 1 > frames) break; // needs frame ip and ip + 1 (ip + 1 <= frames)
+        const int32_t f = pos & 0xFFFF;
+        for (int c = 0; c < ch; ++c)
+        {
+            const int32_t a = ip == 0 ? _rsPrev[c] : in[(ip - 1) * ch + c];
+            const int32_t b = in[ip * ch + c];
+            out[n * ch + c] = (int16_t)(a + (((b - a) * (f >> 1)) >> 15));
+        }
+        n++;
+        pos += _rsStep;
+    }
+    _rsPos = pos - ((uint32_t)frames << 16);
+    for (int c = 0; c < ch; ++c) _rsPrev[c] = in[(frames - 1) * ch + c];
+    return n;
 }
 
 } // namespace Engine

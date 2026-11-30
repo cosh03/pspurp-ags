@@ -31,8 +31,12 @@ void quitprintf(AGS_FORMAT_STRING_ARG const char *fmt, ...)
     quit(text);
 }
 
+// PSP: set by the engine during startup to log each new code position (lastrun.log), cleared at the first frame
+void (*psp_eip_hook)(int eip) = nullptr;
+
 void set_our_eip(int eip)
 {
+    if (psp_eip_hook && eip != our_eip) psp_eip_hook(eip);
     our_eip = eip;
 }
 

@@ -194,7 +194,7 @@ public:
     // Gets the number of channels
     int GetChannels() const { return _sample ? _sample->desired.channels : 0; }
     // Gets the audio rate (frequency)
-    int GetFreq() const { return _sample ? _sample->desired.rate : 0; }
+    int GetFreq() const { return _sample ? (_rsActive ? PspMixRate : (int)_sample->desired.rate) : 0; }
     // Tells if the data reading has reached EOS
     bool EOS() const { return _EOS; }
     // Gets current reading position, in ms
@@ -221,6 +221,14 @@ private:
     bool _EOS = false;
     size_t _posBytes = 0u;
     float _posMs = 0.f;
+    // PSP: clips at another rate than the 44.1 kHz mix are resampled here, linearly in fixed point; SDL's own
+    // resampler (a float sinc filter, run by mojoAL per source) took 80% of the CPU for three 48 kHz WAVs
+    static const int PspMixRate = 44100;
+    bool _rsActive = false;
+    uint32_t _rsStep = 0, _rsPos = 0;  // 16.16 source frames per output frame / position from _rsPrev
+    int16_t _rsPrev[2] = { 0, 0 };
+    std::vector<int16_t> _rsOut;
+    size_t Resample(const int16_t *in, size_t frames);
 };
 
 

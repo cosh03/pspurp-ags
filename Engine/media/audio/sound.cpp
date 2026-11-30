@@ -161,6 +161,12 @@ std::unique_ptr<SoundClip> load_sound_clip(const AssetPath &apath, const char *e
         slot = audio_core_slot_init(std::move(s_in), ext_hint, loop);
     }
 
+#if AGS_PLATFORM_OS_PSP
+    {
+        static int logged = 0;
+        if (logged++ < 8) lr_printf("clip_ready", "%s slot=%d", apath.Name.GetCStr(), slot);
+    }
+#endif
     if (slot < 0) { return nullptr; }
 
     const auto sound_type = GetLegacySoundTypeFromExt(ext_hint.GetCStr());
