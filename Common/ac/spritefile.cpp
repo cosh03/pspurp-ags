@@ -21,6 +21,11 @@
 #include "util/file.h"
 #include "util/memory_compat.h"
 #include "util/memorystream.h"
+#include "platform/platform.h"
+#if AGS_PLATFORM_OS_PSP
+#include <stdlib.h>
+#include "platform/psp/psp_prefetch.h"
+#endif
 
 namespace AGS
 {
@@ -330,6 +335,30 @@ HError SpriteFile::LoadSprite(sprkey_t index, PixelBuffer &sprite)
     if (_spriteData[index].Offset == 0)
         return HError::None(); // sprite is not in file
 
+#if AGS_PLATFORM_OS_PSP
+    // data read ahead by the prefetch thread: decode it from memory
+    {
+        unsigned char *pbuf = nullptr;
+        unsigned plen = 0;
+        if (psp_prefetch_take(index, &pbuf, &plen))
+        {
+            HError err;
+            PixelBuffer image;
+            {
+                Stream ms(std::make_unique<MemoryStream>(static_cast<const uint8_t *>(pbuf), (size_t)plen));
+                image = ReadSprite(&ms, _version, _compress, err);
+            }
+            free(pbuf);
+            if (err && image)
+            {
+                sprite = std::move(image);
+                return HError::None();
+            }
+            // fall through: read it from the file
+        }
+    }
+#endif
+
     SeekToSprite(index);
     _curPos = -2; // mark undefined pos
 
@@ -377,6 +406,23 @@ HError SpriteFile::LoadSpriteMetrics(std::vector<SpriteDatHeader> &metrics)
         return HError::None();
 
     return RebuildSpriteIndex(_stream.get(), GetTopmostSprite(), nullptr, &metrics);
+}
+
+bool SpriteFile::GetSpriteRange(sprkey_t index, soff_t &off, size_t &len) const
+{
+    if (index < 0 || (size_t)index >= _spriteData.size() || _spriteData[index].Offset == 0)
+        return false;
+    off = _spriteData[index].Offset;
+    for (size_t i = index + 1; i < _spriteData.size(); ++i)
+    {
+        if (_spriteData[i].Offset == 0)
+            continue;
+        if (_spriteData[i].Offset <= off)
+            return false; // not stored in index order
+        len = (size_t)(_spriteData[i].Offset - off);
+        return true;
+    }
+    return false; // the last sprite: size unknown
 }
 
 void SpriteFile::SeekToSprite(sprkey_t index)

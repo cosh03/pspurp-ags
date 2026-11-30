@@ -386,6 +386,28 @@ std::unique_ptr<Stream> AssetManager::OpenAssetFromDir(const AssetLibEx *lib, co
     return File::OpenFileRead(found_file);
 }
 
+bool AssetManager::GetAssetFileLocation(const String &asset_name, String &file, soff_t &offset) const
+{
+    for (const auto *lib : _activeLibs)
+    {
+        if (IsAssetLibDir(lib))
+        {
+            String found = File::FindFileCI(lib->BaseDir, asset_name);
+            if (found.IsEmpty()) continue;
+            file = found;
+            offset = 0;
+            return true;
+        }
+        auto it_found = lib->Lookup.find(asset_name);
+        if (it_found == lib->Lookup.end()) continue;
+        const AssetInfo &a = lib->AssetInfos[it_found->second];
+        file = lib->RealLibFiles[a.LibUid];
+        offset = a.Offset;
+        return !file.IsEmpty();
+    }
+    return false;
+}
+
 std::unique_ptr<Stream> AssetManager::OpenAsset(const String &asset_name) const
 {
     return OpenAsset(asset_name, "");

@@ -17,6 +17,10 @@
 //
 
 #include "platform/platform.h"
+#if AGS_PLATFORM_OS_PSP
+#include "platform/psp/psp_prefetch.h"
+#endif
+#include "platform/platform.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -603,6 +607,14 @@ HError engine_init_sprites()
             SpriteFile::DefaultSpriteFileName.GetCStr()));
     }
     auto index_file = AssetMgr->OpenAsset(SpriteFile::DefaultSpriteIndexName);
+#if AGS_PLATFORM_OS_PSP
+    {
+        String spr_path;
+        soff_t spr_off = 0;
+        if (AssetMgr->GetAssetFileLocation(SpriteFile::DefaultSpriteFileName, spr_path, spr_off))
+            psp_prefetch_init(spr_path.GetCStr(), spr_off);
+    }
+#endif
     HError err = spriteset.InitFile(std::move(sprite_file), std::move(index_file));
     if (!err)
     {

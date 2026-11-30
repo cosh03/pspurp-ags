@@ -145,6 +145,8 @@ public:
     // Open asset stream in the given work mode; returns null if asset is not found or cannot be opened
     // This method only searches in libraries that do not have any defined filters
     std::unique_ptr<Stream> OpenAsset(const String &asset_name) const;
+    // Real file holding the asset and the asset's offset in it (for direct reads, e.g. PSP prefetch)
+    bool         GetAssetFileLocation(const String &asset_name, String &file, soff_t &offset) const;
     // Open asset stream, providing a single filter to search in matching libraries
     std::unique_ptr<Stream> OpenAsset(const String &asset_name, const String &filter) const;
     inline std::unique_ptr<Stream> OpenAsset(const AssetPath &apath) const

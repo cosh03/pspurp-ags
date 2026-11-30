@@ -173,4 +173,51 @@ int psp_collect_targets(int *xy, int max)
     return n;
 }
 
+// --- sprite prefetch requests ------------------------------------------------
+#include "ac/spritecache.h"
+#include "ac/view.h"
+#include "platform/psp/psp_prefetch.h"
+extern SpriteCache spriteset;
+extern std::vector<ViewStruct> views;
+
+static void request_frames(int view, int loop, int frame, int ahead)
+{
+    if (view < 0 || (size_t)view >= views.size()) return;
+    const ViewStruct &v = views[view];
+    if (loop < 0 || loop >= (int)v.loops.size()) return;
+    const ViewLoopNew &l = v.loops[loop];
+    if (l.frames.empty()) return;
+    for (int k = 1; k <= ahead; ++k)
+    {
+        const int f = (frame + k) % (int)l.frames.size();
+        const int pic = l.frames[f].pic;
+        if (pic <= 0 || spriteset.IsSpriteLoaded(pic) || !spriteset.IsAssetSprite(pic))
+            continue;
+        soff_t off;
+        size_t len;
+        if (spriteset.GetSpriteFileRange(pic, off, len))
+            psp_prefetch_request(pic, off, (unsigned)len);
+    }
+}
+
+extern "C" void psp_prefetch_tick(void)
+{
+    if (displayed_room < 0 || !croom)
+        return;
+    for (size_t i = 0; i < game.chars.size(); ++i)
+    {
+        const CharacterInfo &ch = game.chars[i];
+        if (ch.room != displayed_room || !ch.on)
+            continue;
+        if (ch.is_animating() || ch.walking)
+            request_frames(ch.view, ch.loop, ch.frame, 3);
+    }
+    for (uint32_t i = 0; i < croom->numobj && i < croom->obj.size(); ++i)
+    {
+        const RoomObject &o = croom->obj[i];
+        if (o.on && o.cycling)
+            request_frames(o.view, o.loop, o.frame, 3);
+    }
+}
+
 #endif // AGS_PLATFORM_OS_PSP

@@ -22,6 +22,7 @@
 #include <exception>
 #include "platform/psp/psp_system.h"
 #include "platform/psp/lastrun.h"
+#include "platform/psp/psp_prefetch.h"
 extern "C" {
 #include "platform/psp/psp_exec.h"
 }
@@ -310,8 +311,10 @@ void psp_frame_tick(void)
     if (!stat_t0) { stat_t0 = now; return; }
     if (now - stat_t0 >= 10000000ULL) {
         unsigned tenths_fps = (unsigned)((SceUInt64)frames * 10000000ULL / (now - stat_t0));
-        char b[160];
-        snprintf(b, sizeof b, "fps=%u.%u heap_used_kb=%u", tenths_fps / 10, tenths_fps % 10, psp_heap_used_kb());
+        char b[300];
+        char pf[120];
+        psp_prefetch_stats(pf, sizeof pf);
+        snprintf(b, sizeof b, "fps=%u.%u heap_used_kb=%u %s", tenths_fps / 10, tenths_fps % 10, psp_heap_used_kb(), pf);
         lr_stats(b);
         if (log_on) psp_log(b);
         frames = 0;

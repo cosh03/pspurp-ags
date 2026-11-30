@@ -115,6 +115,8 @@ public:
     bool        DoesSpriteExist(sprkey_t index);
     // Loads an image data and creates a ready bitmap
     HError      LoadSprite(sprkey_t index, PixelBuffer &sprite);
+    // Position and stored size of a sprite in the sprite stream (false if unknown)
+    bool        GetSpriteRange(sprkey_t index, soff_t &off, size_t &len) const;
     // Loads a raw sprite element data into the buffer, stores header info separately
     HError      LoadRawData(sprkey_t index, SpriteDatHeader &hdr, std::vector<uint8_t> &data);
     // Loads all sprites's available metrics

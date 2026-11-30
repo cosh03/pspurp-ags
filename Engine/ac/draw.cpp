@@ -14,6 +14,7 @@
 #include "platform/platform.h"
 #if AGS_PLATFORM_OS_PSP
 #include "platform/psp/psp_system.h"
+#include "platform/psp/psp_prefetch.h"
 #endif
 #include <stdio.h>
 #include <algorithm>
@@ -1343,6 +1344,7 @@ void render_to_screen()
 {
 #if AGS_PLATFORM_OS_PSP
     psp_frame_tick();
+    psp_prefetch_tick();
 #endif
     // Stage: final plugin callback (still drawn on game screen)
     if (pl_any_want_hook(kPluginEvt_FinalScreenDraw))
