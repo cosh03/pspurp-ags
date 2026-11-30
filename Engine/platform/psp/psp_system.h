@@ -37,6 +37,8 @@ void psp_thread_init(void);
 // heap in use (KB) and the measured heap size (KB)
 unsigned psp_heap_used_kb(void);
 unsigned psp_heap_total_kb(void);
+// sprite cache size callback for the stats line
+void psp_prof_set_sprcache_info(void (*fn)(unsigned *used_kb, unsigned *max_kb));
 
 #ifdef __cplusplus
 }

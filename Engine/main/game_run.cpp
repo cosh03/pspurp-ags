@@ -58,6 +58,7 @@
 #include "gui/guitextbox.h"
 #include "main/engine.h"
 #include "main/game_run.h"
+#include "platform/psp/psp_prof.h"
 #include "main/update.h"
 #include "media/audio/audio_system.h"
 #include "platform/base/agsplatformdriver.h"
@@ -1229,6 +1230,9 @@ uint32_t get_runtime_ms()
 //
 void UpdateGameOnce(bool do_controls, IDriverDependantBitmap *extra_ddb, int extra_x, int extra_y)
 {
+#if AGS_PLATFORM_OS_PSP
+    struct FrameProf { unsigned t0 = psp_prof_now(); ~FrameProf() { psp_prof_add(PSP_PROF_FRAME, t0); } } frame_prof;
+#endif
     set_our_eip(1000);
 
     sys_evt_process_pending();
@@ -1255,7 +1259,11 @@ void UpdateGameOnce(bool do_controls, IDriverDependantBitmap *extra_ddb, int ext
     set_our_eip(1003);
 
     // Run early rep-exec-always, and schedule rep-execs for later
+#if AGS_PLATFORM_OS_PSP
+    { const unsigned prof_t = psp_prof_now(); GameUpdateEarlyRepExec(); psp_prof_add(PSP_PROF_SCRIPT, prof_t); }
+#else
     GameUpdateEarlyRepExec();
+#endif
 
     set_our_eip(1004);
 
@@ -1281,23 +1289,43 @@ void UpdateGameOnce(bool do_controls, IDriverDependantBitmap *extra_ddb, int ext
     set_our_eip(1006);
 
     // do the overall game state update
+#if AGS_PLATFORM_OS_PSP
+    { const unsigned prof_t = psp_prof_now(); GameUpdateGameState(); psp_prof_add(PSP_PROF_STATE, prof_t); }
+#else
     GameUpdateGameState();
+#endif
+#if AGS_PLATFORM_OS_PSP
+    { const unsigned prof_t = psp_prof_now(); GameUpdatePersistentAnimations(); psp_prof_add(PSP_PROF_STATE, prof_t); }
+#else
     GameUpdatePersistentAnimations();
+#endif
 
     set_our_eip(1007);
 
+#if AGS_PLATFORM_OS_PSP
+    { const unsigned prof_t = psp_prof_now(); GameUpdateLateRepExec(); psp_prof_add(PSP_PROF_SCRIPT, prof_t); }
+#else
     GameUpdateLateRepExec();
+#endif
 
     set_our_eip(1008);
 
     // Sync audio with the game logic
+#if AGS_PLATFORM_OS_PSP
+    { const unsigned prof_t = psp_prof_now(); update_audio_system_on_game_loop(); psp_prof_add(PSP_PROF_ASYNC, prof_t); }
+#else
     update_audio_system_on_game_loop();
+#endif
 
     set_our_eip(1009);
 
     // Update drawable object states, which depend on their positions,
     // room region properties, or other object positions
+#if AGS_PLATFORM_OS_PSP
+    { const unsigned prof_t = psp_prof_now(); UpdateDrawableObjectStates(true /* cursor-related update */, mwasatx, mwasaty); psp_prof_add(PSP_PROF_STATE, prof_t); }
+#else
     UpdateDrawableObjectStates(true /* cursor-related update */, mwasatx, mwasaty);
+#endif
     UpdateSavedCursorOverLocation();
 
     set_our_eip(1010);
@@ -1308,13 +1336,23 @@ void UpdateGameOnce(bool do_controls, IDriverDependantBitmap *extra_ddb, int ext
     if (!play.fast_forward)
     {
         update_gui_disabled_status(); // in case they changed it in the late script update
+#if AGS_PLATFORM_OS_PSP
+        const unsigned prof_r = psp_prof_now();
+#endif
         render_graphics(extra_ddb, extra_x, extra_y);
+#if AGS_PLATFORM_OS_PSP
+        psp_prof_add(PSP_PROF_RENDER, prof_r);
+#endif
     }
 
     set_our_eip(1011);
 
     // Then process all the accumulated events for this game tick
+#if AGS_PLATFORM_OS_PSP
+    { const unsigned prof_t = psp_prof_now(); GameUpdateProcessEvents(); psp_prof_add(PSP_PROF_SCRIPT, prof_t); }
+#else
     GameUpdateProcessEvents();
+#endif
 
     set_our_eip(1012);
 
@@ -1329,7 +1367,13 @@ void UpdateGameOnce(bool do_controls, IDriverDependantBitmap *extra_ddb, int ext
 
     set_our_eip(1013);
 
+#if AGS_PLATFORM_OS_PSP
+    const unsigned prof_w = psp_prof_now();
+#endif
     WaitForNextFrame();
+#if AGS_PLATFORM_OS_PSP
+    psp_prof_add(PSP_PROF_WAIT, prof_w);
+#endif
 
     set_our_eip(1014);
 }

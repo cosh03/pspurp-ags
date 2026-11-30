@@ -13,6 +13,8 @@
 //=============================================================================
 #include "util/filestream.h"
 #include <stdexcept>
+#include <stdio.h>
+#include "platform/platform.h"
 #include "util/stdio_compat.h"
 
 namespace AGS
@@ -143,6 +145,11 @@ void FileStream::Open(const String &file_name, FileOpenMode open_mode, StreamMod
     _file = ags_fopen(file_name.GetCStr(), mode.GetCStr());
     if (_file == nullptr)
         throw std::runtime_error("Error opening file.");
+#if AGS_PLATFORM_OS_PSP
+    // every FileStream sits under a BufferedStream (8 KB); a second stdio buffer (1 KB on the PSP) split each
+    // read into 1 KB sceIoRead calls, which are slow on the memory stick
+    setvbuf(_file, nullptr, _IONBF, 0);
+#endif
     _ownHandle = true;
     _path = file_name;
     _openMode = open_mode;

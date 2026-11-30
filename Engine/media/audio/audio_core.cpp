@@ -16,6 +16,7 @@
 #include "platform/psp/psp_system.h"
 #endif
 #include "media/audio/audio_core.h"
+#include "platform/psp/psp_prof.h"
 #include <math.h>
 #include <condition_variable>
 #include <mutex>
@@ -78,7 +79,14 @@ void audio_core_init()
     g_acore.alcDevice = alcOpenDevice(nullptr);
     if (!g_acore.alcDevice) { throw std::runtime_error("AudioCore: error opening device"); }
 
+#if AGS_PLATFORM_OS_PSP
+    // mix at the PSP's own output rate: mojoAL's default 48 kHz made SDL resample the whole mix to 44.1 kHz
+    // (and every 44.1 kHz clip to 48 kHz) with its sinc resampler, on the CPU
+    const ALCint ctx_attrs[] = { ALC_FREQUENCY, 44100, 0 };
+    g_acore.alcContext = alcCreateContext(g_acore.alcDevice, ctx_attrs);
+#else
     g_acore.alcContext = alcCreateContext(g_acore.alcDevice, nullptr);
+#endif
     if (!g_acore.alcContext) { throw std::runtime_error("AudioCore: error creating context"); }
 
     if (alcMakeContextCurrent(g_acore.alcContext) == ALC_FALSE) { throw std::runtime_error("AudioCore: error setting context"); }
@@ -231,7 +239,13 @@ static void audio_core_entry()
 
     while (g_acore.audio_core_thread_running) {
 
+#if AGS_PLATFORM_OS_PSP
+        const unsigned prof_a = psp_prof_now();
         audio_core_entry_poll();
+        psp_prof_add(PSP_PROF_AUDIO, prof_a);
+#else
+        audio_core_entry_poll();
+#endif
 
         g_acore.mixer_cv.wait_for(lk, std::chrono::milliseconds(50));
     }

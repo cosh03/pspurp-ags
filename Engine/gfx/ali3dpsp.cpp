@@ -33,6 +33,7 @@
 #include "glm/glm.hpp"
 #include "glm/ext.hpp"
 extern "C" {
+#include "platform/psp/psp_prof.h"
 #include "platform/psp/lastrun.h"
 }
 #include "platform/psp/psp_system.h"
@@ -606,6 +607,7 @@ Texture *PSPGraphicsDriver::CreateTexture(int width, int height, int color_depth
 
 void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *bitmap, bool has_alpha, bool opaque)
 {
+    struct UploadProf { unsigned t0 = psp_prof_now(); ~UploadProf() { psp_prof_add(PSP_PROF_UPLOAD, t0); } } prof;
     const int w = std::min(tile->width, bitmap->GetWidth());
     const int h = std::min(tile->height, bitmap->GetHeight());
     const int depth = bitmap->GetColorDepth();
@@ -785,7 +787,9 @@ void PSPGraphicsDriver::EndList()
 {
     if (!_listOpen) return;
     sceGuFinish();
+    const unsigned t0 = psp_prof_now();
     sceGuSync(0, 0);
+    psp_prof_add(PSP_PROF_GESYNC, t0);
     _listOpen = false;
 }
 
@@ -1034,9 +1038,9 @@ void PSPGraphicsDriver::Render(IDriverDependantBitmap *target)
 void PSPGraphicsDriver::RenderAndPresent(bool clearDrawListAfterwards)
 {
     RenderImpl(clearDrawListAfterwards);
-    // present: the frame just drawn becomes the displayed one at the next vblank
-    if (_vsync)
-        sceDisplayWaitVblankStart();
+    // present: the frame just drawn becomes the displayed one at the next vblank (SETBUF_NEXTFRAME, no tearing).
+    // No blocking vblank wait here: the CPU runs the next game update meanwhile, and RenderImpl waits only if
+    // that vblank has not come yet when it needs the old buffer (a wait here locked frames to 16.7 ms steps).
     sceDisplaySetFrameBuf(vram_cpu(_drawFbp) - 0x40000000u, FB_STRIDE, PSP_DISPLAY_PIXEL_FORMAT_565,
         PSP_DISPLAY_SETBUF_NEXTFRAME);
     present_vcount = sceDisplayGetVcount();
@@ -1046,8 +1050,14 @@ void PSPGraphicsDriver::RenderAndPresent(bool clearDrawListAfterwards)
 void PSPGraphicsDriver::RenderImpl(bool clearDrawListAfterwards)
 {
     // the buffer we draw into is still on display until the vblank after the last present
+    const unsigned prof_t0 = psp_prof_now();
+    unsigned prof_wait = 0, prof_sync0 = psp_prof_us[PSP_PROF_GESYNC];
     if (present_vcount >= 0 && (int)sceDisplayGetVcount() == present_vcount)
+    {
         sceDisplayWaitVblankStart();
+        prof_wait = psp_prof_now() - prof_t0;
+        psp_prof_us[PSP_PROF_VSYNC] += prof_wait;
+    }
     ge_dump = psp_log_enabled() && (_frame == 1500 || _frame == 3000);
     if (ge_dump)
         Debug::Printf(kDbgMsg_Info, "GEDUMP frame %u native %d src %dx%d dst %d,%d %dx%d list %u", _frame,
@@ -1066,6 +1076,10 @@ void PSPGraphicsDriver::RenderImpl(bool clearDrawListAfterwards)
     }
     EndList();
     ge_dump = false;
+    {
+        const unsigned total = psp_prof_now() - prof_t0, sync = psp_prof_us[PSP_PROF_GESYNC] - prof_sync0;
+        if (total > prof_wait + sync) psp_prof_us[PSP_PROF_GE] += total - prof_wait - sync;
+    }
     if (lr_tenths() > 0)
     {
         static unsigned last_log;

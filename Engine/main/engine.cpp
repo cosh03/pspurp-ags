@@ -20,6 +20,8 @@
 #include "platform/psp/psp_milestone.h"
 #if AGS_PLATFORM_OS_PSP
 #include "platform/psp/psp_prefetch.h"
+#include "platform/psp/psp_system.h"
+#include "platform/psp/lastrun.h"
 #endif
 #include "platform/platform.h"
 
@@ -628,6 +630,23 @@ HError engine_init_sprites()
         spriteset.GetSpriteCompression(), "unknown");
     Debug::Printf("Sprite file info: compression: %s, storage flags: 0x%08x, total sprites: %zu",
         compress_desc, spriteset.GetStoreFlags(), spriteset.GetSpriteSlotCount());
+#if AGS_PLATFORM_OS_PSP
+    {
+        // sprite cache from the free heap: keep room for the texture cache, rooms, audio and a margin
+        const unsigned free_kb = psp_heap_total_kb() > psp_heap_used_kb() ? psp_heap_total_kb() - psp_heap_used_kb() : 0;
+        const unsigned reserve_kb = usetup.TextureCacheSize + 10 * 1024;
+        unsigned cache_kb = free_kb > reserve_kb ? free_kb - reserve_kb : 0;
+        cache_kb = std::max(4u * 1024u, std::min(cache_kb, 24u * 1024u));
+        if (usetup.SpriteCacheSize > 0 && (unsigned)usetup.SpriteCacheSize != 4u * 1024u)
+            cache_kb = usetup.SpriteCacheSize; // set by the game's psp.cfg
+        usetup.SpriteCacheSize = cache_kb;
+        lr_printf("mem", "heap_free_kb=%u sprite_cache_kb=%u", free_kb, cache_kb);
+        psp_prof_set_sprcache_info([](unsigned *used_kb, unsigned *max_kb) {
+            *used_kb = (unsigned)(spriteset.GetCacheSize() / 1024);
+            *max_kb = (unsigned)(spriteset.GetMaxCacheSize() / 1024);
+        });
+    }
+#endif
     if (usetup.SpriteCacheSize > 0)
         spriteset.SetMaxCacheSize(usetup.SpriteCacheSize * 1024);
     Debug::Printf("Sprite cache set: %zu KB", spriteset.GetMaxCacheSize() / 1024);

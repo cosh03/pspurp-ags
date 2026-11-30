@@ -17,6 +17,14 @@
 #include "gfx/bitmap.h"
 #include "platform/platform.h"
 #include "util/memory_compat.h"
+#if AGS_PLATFORM_OS_PSP
+// PSP frame profiler (Engine/platform/psp/psp_prof.h)
+extern "C" {
+extern volatile unsigned psp_prof_us[];
+extern volatile unsigned psp_prof_spr_loads, psp_prof_spr_bytes, psp_prof_spr_lookups, psp_prof_spr_hits;
+unsigned psp_prof_now(void);
+}
+#endif
 
 using namespace AGS::Common;
 
@@ -254,6 +262,10 @@ Bitmap *SpriteCache::operator [] (sprkey_t index)
 
     // Try get image from cache
     auto &image = ResourceCache::Get(index);
+#if AGS_PLATFORM_OS_PSP
+    psp_prof_spr_lookups++;
+    if (image) psp_prof_spr_hits++;
+#endif
     if (image)
         return image.get();
     // If no ready image, but has an asset, then try loading one
@@ -372,8 +384,15 @@ Bitmap *SpriteCache::LoadSprite(sprkey_t index, bool lock)
         return nullptr;
     assert((_spriteData[index].Flags & SPRCACHEFLAG_ISASSET) != 0);
 
+#if AGS_PLATFORM_OS_PSP
+    struct LoadProf { unsigned t0 = psp_prof_now(); ~LoadProf() { psp_prof_us[8 /* PSP_PROF_SPRLOAD */] += psp_prof_now() - t0; } } prof;
+    psp_prof_spr_loads++;
+#endif
     PixelBuffer pxbuf;
     HError err = _file.LoadSprite(index, pxbuf);
+#if AGS_PLATFORM_OS_PSP
+    if (pxbuf) psp_prof_spr_bytes += (unsigned)pxbuf.GetDataSize();
+#endif
     if (!pxbuf)
     {
         Debug::Printf(kDbgGroup_SprCache, kDbgMsg_Warn,

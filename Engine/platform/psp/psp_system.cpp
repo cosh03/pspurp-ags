@@ -23,6 +23,7 @@
 #include "platform/psp/psp_system.h"
 #include "platform/psp/lastrun.h"
 #include "platform/psp/psp_prefetch.h"
+#include "platform/psp/psp_prof.h"
 extern "C" {
 #include "platform/psp/psp_exec.h"
 }
@@ -287,6 +288,9 @@ void psp_system_init(int *argc, char ***argv)
         if (fd >= 0) { sceIoClose(fd); log_on = 1; }
     }
 
+    // cheapest resampler for clips whose rate differs from the 44.1 kHz mix
+    SDL_SetHint("SDL_AUDIO_RESAMPLING_MODE", "fast");
+
     home_sema = sceKernelCreateSema("ags home", 0, 0, 1, NULL);
     SceUID th = sceKernelCreateThread("ags callbacks", callback_thread, 0x11, 0x1000, 0, NULL);
     if (th >= 0) sceKernelStartThread(th, 0, NULL);
@@ -305,22 +309,67 @@ void psp_system_init(int *argc, char ***argv)
 }
 
 // --- frame stats -------------------------------------------------------------
-static unsigned frames;
+static_assert(PSP_PROF_AUDIO == 7 && PSP_PROF_SPRLOAD == 8 && PSP_PROF_MIX == 12 && PSP_PROF_MIXN == 13, "mojoal.c / spritecache.cpp use these indexes");
+volatile unsigned psp_prof_us[PSP_PROF_N];
+volatile unsigned psp_prof_spr_loads, psp_prof_spr_bytes, psp_prof_spr_lookups, psp_prof_spr_hits;
+unsigned psp_prof_now(void) { return sceKernelGetSystemTimeLow(); }
+
+static void (*sprcache_info)(unsigned *, unsigned *);
+void psp_prof_set_sprcache_info(void (*fn)(unsigned *used_kb, unsigned *max_kb)) { sprcache_info = fn; }
+
+static unsigned frames, worst_us, last_tick;
 static SceUInt64 stat_t0;
+static inline unsigned per_frame_tenths_ms(unsigned us, unsigned n) { return n ? (unsigned)((us + n * 50u) / (n * 100u)) : 0; }
 void psp_frame_tick(void)
 {
     frames++;
+    const unsigned now32 = sceKernelGetSystemTimeLow();
+    if (last_tick && now32 - last_tick > worst_us) worst_us = now32 - last_tick;
+    last_tick = now32;
     SceUInt64 now = sceKernelGetSystemTimeWide();
-    if (!stat_t0) { stat_t0 = now; lr_milestone("first_frame"); return; }
-    if (now - stat_t0 >= 10000000ULL) {
-        unsigned tenths_fps = (unsigned)((SceUInt64)frames * 10000000ULL / (now - stat_t0));
-        char b[300];
+    if (!stat_t0) {
+        stat_t0 = now; lr_milestone("first_frame");
+        for (int i = 0; i < PSP_PROF_N; i++) psp_prof_us[i] = 0;
+        return;
+    }
+    if (now - stat_t0 >= 30000000ULL) {
+        const unsigned wall = (unsigned)(now - stat_t0);
+        unsigned us[PSP_PROF_N];
+        for (int i = 0; i < PSP_PROF_N; i++) { us[i] = psp_prof_us[i]; psp_prof_us[i] = 0; }
+        const unsigned loads = psp_prof_spr_loads, bytes = psp_prof_spr_bytes;
+        const unsigned look = psp_prof_spr_lookups, hits = psp_prof_spr_hits;
+        psp_prof_spr_loads = psp_prof_spr_bytes = psp_prof_spr_lookups = psp_prof_spr_hits = 0;
+        const unsigned n = frames;
+        const unsigned tenths_fps = (unsigned)((SceUInt64)n * 10000000ULL / wall);
+        // exclusive stage times: render minus its driver parts, update = frame minus render and limiter wait
+        const unsigned drv = us[PSP_PROF_UPLOAD] + us[PSP_PROF_GE] + us[PSP_PROF_GESYNC] + us[PSP_PROF_VSYNC];
+        const unsigned scene = us[PSP_PROF_RENDER] > drv ? us[PSP_PROF_RENDER] - drv : 0;
+        const unsigned rw = us[PSP_PROF_RENDER] + us[PSP_PROF_WAIT];
+        const unsigned upd_parts = us[PSP_PROF_SCRIPT] + us[PSP_PROF_STATE] + us[PSP_PROF_ASYNC];
+        const unsigned update = us[PSP_PROF_FRAME] > rw + upd_parts ? us[PSP_PROF_FRAME] - rw - upd_parts : 0;
+        unsigned sc_used = 0, sc_max = 0;
+        if (sprcache_info) sprcache_info(&sc_used, &sc_max);
+        const unsigned used = psp_heap_used_kb(), total = lr_heap_kb_value();
         char pf[120];
         psp_prefetch_stats(pf, sizeof pf);
-        snprintf(b, sizeof b, "fps=%u.%u heap_used_kb=%u %s", tenths_fps / 10, tenths_fps % 10, psp_heap_used_kb(), pf);
+        char b[768];
+#define MS(x) per_frame_tenths_ms(x, n) / 10, per_frame_tenths_ms(x, n) % 10
+        snprintf(b, sizeof b,
+            "fps=%u.%u worst_ms=%u ms_script=%u.%u ms_state=%u.%u ms_audiosync=%u.%u ms_update_other=%u.%u ms_scene=%u.%u ms_upload=%u.%u ms_ge=%u.%u ms_gesync=%u.%u "
+            "ms_vsync=%u.%u ms_wait=%u.%u ms_sprload=%u.%u audio_pct=%u mix_pct=%u mix_calls=%u spr_loads=%u spr_kb=%u spr_ms=%u "
+            "spr_cache_kb=%u/%u spr_hit_pct=%u heap_free_kb=%u %s",
+            tenths_fps / 10, tenths_fps % 10, worst_us / 1000, MS(us[PSP_PROF_SCRIPT]), MS(us[PSP_PROF_STATE]),
+            MS(us[PSP_PROF_ASYNC]), MS(update), MS(scene), MS(us[PSP_PROF_UPLOAD]),
+            MS(us[PSP_PROF_GE]), MS(us[PSP_PROF_GESYNC]), MS(us[PSP_PROF_VSYNC]), MS(us[PSP_PROF_WAIT]),
+            MS(us[PSP_PROF_SPRLOAD]), (unsigned)((SceUInt64)us[PSP_PROF_AUDIO] * 100 / wall),
+            (unsigned)((SceUInt64)us[PSP_PROF_MIX] * 100 / wall), us[PSP_PROF_MIXN], loads, bytes / 1024,
+            us[PSP_PROF_SPRLOAD] / 1000, sc_used, sc_max, look ? (unsigned)((SceUInt64)hits * 100 / look) : 100,
+            total > used ? total - used : 0, pf);
+#undef MS
         lr_stats(b);
         if (log_on) psp_log(b);
         frames = 0;
+        worst_us = 0;
         stat_t0 = now;
     }
 }

@@ -2075,7 +2075,24 @@ static void mix_disconnected_context(ALCcontext *ctx)
 
 /* We process all unsuspended ALC contexts during this call, mixing their
    output to (stream). SDL then plays this mixed audio to the hardware. */
+#ifdef __psp__
+/* PSP frame profiler (Engine/platform/psp/psp_prof.h): mixing time counts as audio CPU */
+extern volatile unsigned psp_prof_us[];
+extern unsigned psp_prof_now(void);
+static void playback_device_callback_impl(void *userdata, Uint8 *stream, int len);
 static void SDLCALL playback_device_callback(void *userdata, Uint8 *stream, int len)
+{
+    const unsigned t0 = psp_prof_now();
+    playback_device_callback_impl(userdata, stream, len);
+    const unsigned dt = psp_prof_now() - t0;
+    psp_prof_us[7 /* PSP_PROF_AUDIO */] += dt;
+    psp_prof_us[12 /* PSP_PROF_MIX */] += dt;
+    psp_prof_us[13 /* PSP_PROF_MIXN */]++;
+}
+static void playback_device_callback_impl(void *userdata, Uint8 *stream, int len)
+#else
+static void SDLCALL playback_device_callback(void *userdata, Uint8 *stream, int len)
+#endif
 {
     ALCdevice *device = (ALCdevice *) userdata;
     ALCcontext *ctx;
