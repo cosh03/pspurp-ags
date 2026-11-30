@@ -11,6 +11,12 @@
 // https://opensource.org/license/artistic-2-0/
 //
 //=============================================================================
+#include "platform/platform.h"
+#if AGS_PLATFORM_OS_PSP
+extern "C" {
+#include "platform/psp/lastrun.h"
+}
+#endif
 #include "media/audio/sound.h"
 #include <list>
 #include <unordered_map>
@@ -123,6 +129,18 @@ std::unique_ptr<SoundClip> load_sound_clip(const AssetPath &apath, const char *e
 
     const auto asset_ext = AGS::Common::Path::GetFileExtension(apath.Name);
     const auto ext_hint = asset_ext.IsEmpty() ? String(extension_hint) : asset_ext;
+#if AGS_PLATFORM_OS_PSP
+    {
+        // the first clips opened (format, size, streamed or not): what was playing when a run died
+        static int logged = 0;
+        if (logged < 8)
+        {
+            logged++;
+            lr_printf("clip", "%s type=%s size_kb=%u %s", apath.Name.GetCStr(), ext_hint.GetCStr(),
+                (unsigned)(asset_size / 1024), (sounddata || asset_size <= MaxLoadAtOnce) ? "loaded" : "streamed");
+        }
+    }
+#endif
 
     int slot{};
     // If sound data was cached, or asset's size is small enough to load at once,

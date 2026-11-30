@@ -654,6 +654,7 @@ if (PSP)
         -Wl,-u,sceUtilityOskUpdate,-u,sceUtilityOskGetStatus
         -Wl,--wrap=exit,--wrap=_exit,--wrap=abort,--wrap=__assert_func
         -Wl,--wrap=malloc,--wrap=free,--wrap=calloc,--wrap=realloc
+        -Wl,--wrap=sceKernelCreateThread
     )
     target_link_libraries(ags PRIVATE theora vorbis ogg)
     create_pbp_file(

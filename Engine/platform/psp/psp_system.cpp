@@ -296,6 +296,19 @@ static void psp_install_crash_handler(void)
         (unsigned)mod, (unsigned)res, (unsigned)status);
 }
 
+// Threads created by SDL (audio device thread) and pthreads / std::thread (AGS audio core thread) get 32 KB
+// of stack; sound decoders (MP3, MOD, MIDI, Vorbis) run on them and need more. Linked with
+// --wrap=sceKernelCreateThread: those threads get 256 KB.
+extern "C" SceUID __real_sceKernelCreateThread(const char *name, SceKernelThreadEntry entry, int prio, int stack,
+    SceUInt attr, SceKernelThreadOptParam *opt);
+extern "C" SceUID __wrap_sceKernelCreateThread(const char *name, SceKernelThreadEntry entry, int prio, int stack,
+    SceUInt attr, SceKernelThreadOptParam *opt)
+{
+    if (name && stack < 256 * 1024 && (!strncmp(name, "SDLAudio", 8) || !strncmp(name, "pthread", 7)))
+        stack = 256 * 1024;
+    return __real_sceKernelCreateThread(name, entry, prio, stack, attr, opt);
+}
+
 static int home_watchdog(SceSize, void *)
 {
     sceKernelWaitSema(home_sema, 1, NULL);
