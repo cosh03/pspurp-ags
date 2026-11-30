@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <malloc.h>
 #include <SDL.h>
+#include <exception>
 #include "platform/psp/psp_system.h"
 #include "platform/psp/lastrun.h"
 extern "C" {
@@ -204,6 +205,47 @@ static void dir_of(char *out, size_t n, const char *path)
     if (s) *s = 0;
 }
 
+} // extern "C"
+// operator new failure: log the size, the heap state and the caller (symbolize with psp-addr2line)
+#include <new>
+static void *psp_new_fail(size_t n, void *caller)
+{
+    static char b[200];
+    struct mallinfo mi = mallinfo();
+    snprintf(b, sizeof b, "out of memory: new(%u) failed, heap used %u KB of %u KB, caller %p",
+        (unsigned)n, (unsigned)(mi.uordblks / 1024), lr_heap_kb_value(), caller);
+    lr_line("error", b);
+    psp_log(b);
+    throw std::bad_alloc();
+}
+void *operator new(size_t n)
+{
+    void *p = malloc(n ? n : 1);
+    if (!p) return psp_new_fail(n, __builtin_return_address(0));
+    return p;
+}
+void *operator new[](size_t n)
+{
+    void *p = malloc(n ? n : 1);
+    if (!p) return psp_new_fail(n, __builtin_return_address(0));
+    return p;
+}
+void operator delete(void *p) noexcept { free(p); }
+void operator delete[](void *p) noexcept { free(p); }
+void operator delete(void *p, size_t) noexcept { free(p); }
+void operator delete[](void *p, size_t) noexcept { free(p); }
+extern "C" {
+
+// uncaught C++ exception: name it before the error screen
+static void terminate_handler()
+{
+    static char b[300];
+    try { throw; }
+    catch (const std::exception &e) { snprintf(b, sizeof b, "uncaught exception: %s", e.what()); }
+    catch (...) { snprintf(b, sizeof b, "uncaught exception (not std::exception)"); }
+    fatal_screen(b);
+}
+
 static char *ags_argv[8];
 static char arg_game[300];
 
@@ -212,6 +254,7 @@ void psp_system_init(int *argc, char ***argv)
     scePowerSetClockFrequency(333, 333, 166);
     pspSdkDisableFPUExceptions();
     lr_measure_heap_kb();
+    std::set_terminate(terminate_handler);
     int ac = *argc;
     char **av = *argv;
     if (ac > 0 && av[0] && av[0][0]) dir_of(own_dir, sizeof own_dir, av[0]);

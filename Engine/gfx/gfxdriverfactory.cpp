@@ -24,6 +24,10 @@
 #include "gfx/gfxfilter_ogl.h"
 #endif
 
+#if AGS_PLATFORM_OS_PSP
+#include "gfx/ali3dpsp.h"
+#endif
+
 #if AGS_HAS_DIRECT3D
 #include "platform/windows/gfx/ali3dd3d.h"
 #include "gfx/gfxfilter_d3d.h"
@@ -36,6 +40,9 @@ namespace Engine
 
 void GetGfxDriverFactoryNames(StringV &ids)
 {
+#if AGS_PLATFORM_OS_PSP
+    ids.push_back("PSPGE");
+#endif
 #if AGS_HAS_DIRECT3D
     ids.push_back("D3D9");
 #endif
@@ -47,6 +54,10 @@ void GetGfxDriverFactoryNames(StringV &ids)
 
 IGfxDriverFactory *GetGfxDriverFactory(const String id)
 {
+#if AGS_PLATFORM_OS_PSP
+    if (id.CompareNoCase("PSPGE") == 0)
+        return PSPGE::PSPGraphicsFactory::GetFactory();
+#endif
 #if AGS_HAS_DIRECT3D
     if (id.CompareNoCase("D3D9") == 0)
         return D3D::D3DGraphicsFactory::GetFactory();

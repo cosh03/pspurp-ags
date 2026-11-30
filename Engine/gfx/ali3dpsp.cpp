@@ -1,0 +1,1451 @@
+//=============================================================================
+//
+// Adventure Game Studio (AGS)
+//
+// PSP GE renderer, see ali3dpsp.h. The batch / draw-list logic follows the
+// OpenGL renderer (ali3dogl.cpp) closely; sprites are transformed on the CPU
+// with the same matrices and drawn as GU_SPRITES in 2D (through) mode, cut in
+// 64-texel strips (GE texture cache friendly; also removes the 512x512 texture
+// size limit, every strip binds its own texture window).
+//
+//=============================================================================
+#include "gfx/ali3dpsp.h"
+
+#if AGS_PLATFORM_OS_PSP
+
+#include <algorithm>
+#include <stack>
+#include <malloc.h>
+#include <string.h>
+#include <pspkernel.h>
+#include <pspgu.h>
+#include <pspge.h>
+#include <pspdisplay.h>
+#include <SDL.h>
+#include "ac/sys_events.h"
+#include "debug/out.h"
+#include "gfx/ali3dexception.h"
+#include "gfx/gfx_def.h"
+#include "gfx/gfx_util.h"
+#include "platform/base/agsplatformdriver.h"
+#include "platform/base/sys_main.h"
+#include "util/matrix.h"
+#include "glm/glm.hpp"
+#include "glm/ext.hpp"
+extern "C" {
+#include "platform/psp/lastrun.h"
+}
+
+// Necessary to update textures from 8-bit bitmaps
+extern RGB palette[256];
+
+namespace AGS
+{
+namespace Engine
+{
+namespace PSPGE
+{
+
+using namespace AGS::Common;
+
+// ---------------------------------------------------------------------------
+// GE helpers
+// ---------------------------------------------------------------------------
+static const int SCR_W = 480, SCR_H = 272, FB_STRIDE = 512;
+static const uint32_t FB_SIZE = FB_STRIDE * SCR_H * 2;          // 16-bit frame buffer
+static const uint32_t VRAM_HEAP_START = FB_SIZE * 2;
+static const uint32_t VRAM_SIZE = 2u * 1024 * 1024;
+static const uint32_t VRAM_CACHE_MAX_TILE = 256 * 1024;         // textures up to this size get a VRAM copy
+
+// display list: uncached (written by the CPU, read by the GE)
+static unsigned int __attribute__((aligned(64))) ge_list_mem[384 * 1024 / 4];
+static unsigned int *ge_list() { return (unsigned int *)((uintptr_t)ge_list_mem | 0x40000000u); }
+// CLUTs for 8-bit textures: entry 0 transparent / opaque
+static uint32_t __attribute__((aligned(64))) clut_trans[256];
+static uint32_t __attribute__((aligned(64))) clut_opaque[256];
+
+static inline uint8_t *vram_cpu(uint32_t off) { return (uint8_t *)(0x44000000u + off); }
+static inline void *vram_ge(uint32_t off) { return (void *)(0x04000000u + off); }
+
+struct GeVertex
+{
+    float u, v;
+    uint32_t color;
+    float x, y, z;
+};
+static const int GE_VTYPE = GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D;
+static const int GE_VTYPE_NOTEX = GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D;
+struct GeVertexC
+{
+    uint32_t color;
+    float x, y, z;
+};
+
+// logs, then throws (an uncaught exception would only say "abort")
+[[noreturn]] static void ge_fail(const String &msg)
+{
+    lr_line("error", msg.GetCStr());
+    Debug::Printf(kDbgMsg_Error, "PSPGE: %s", msg.GetCStr());
+    throw Ali3DException(msg);
+}
+
+// 64-byte aligned buffers on top of malloc (newlib's memalign fragments the PSP heap badly:
+// it left the heap unable to serve 256 KB with 33 MB free)
+static uint8_t *tex_alloc(size_t n)
+{
+    uint8_t *raw = (uint8_t *)malloc(n + 64);
+    if (!raw) return nullptr;
+    uint8_t *p = (uint8_t *)(((uintptr_t)raw + 64) & ~(uintptr_t)63);
+    ((uint8_t **)p)[-1] = raw;
+    return p;
+}
+static void tex_free(uint8_t *p)
+{
+    if (p) free(((uint8_t **)p)[-1]);
+}
+
+static bool ge_dump; // one frame dumped into agsdebug.log (debug builds with a "debuglog" file)
+static inline int bpp_of(int psm) { return psm == GU_PSM_T8 ? 1 : (psm == GU_PSM_8888 ? 4 : 2); }
+static inline int pow2_at_least(int v) { int p = 1; while (p < v) p <<= 1; return p; }
+
+// raw scissor / drawing region (end coordinates exclusive)
+static void ge_scissor(int x0, int y0, int x1, int y1)
+{
+    if (x1 <= x0 || y1 <= y0) { x0 = y0 = 0; x1 = y1 = 1; }
+    sceGuSendCommandi(212, (y0 << 10) | x0);
+    sceGuSendCommandi(213, ((y1 - 1) << 10) | (x1 - 1));
+}
+static void ge_region(int w, int h)
+{
+    sceGuSendCommandi(21, 0);
+    sceGuSendCommandi(22, ((h - 1) << 10) | (w - 1));
+}
+
+// ---------------------------------------------------------------------------
+// VRAM heap: render targets and the texture cache share it (first fit)
+// ---------------------------------------------------------------------------
+struct VramBlock { uint32_t off, size; };
+static std::vector<VramBlock> vram_free_list;
+static std::vector<PSPTextureTile *> vram_cached; // tiles holding a VRAM cache copy (LRU by lastUse)
+static uint32_t vram_frame;
+static uint32_t vram_stat_uploads, vram_stat_evicts;
+
+static void vram_reset()
+{
+    vram_free_list.clear();
+    vram_free_list.push_back({ VRAM_HEAP_START, VRAM_SIZE - VRAM_HEAP_START });
+    vram_cached.clear();
+}
+
+static uint32_t vram_alloc_raw(uint32_t size)
+{
+    size = (size + 63) & ~63u;
+    for (size_t i = 0; i < vram_free_list.size(); ++i)
+    {
+        if (vram_free_list[i].size >= size)
+        {
+            uint32_t off = vram_free_list[i].off;
+            vram_free_list[i].off += size;
+            vram_free_list[i].size -= size;
+            if (vram_free_list[i].size == 0)
+                vram_free_list.erase(vram_free_list.begin() + i);
+            return off;
+        }
+    }
+    return 0;
+}
+
+static void vram_free_raw(uint32_t off, uint32_t size)
+{
+    size = (size + 63) & ~63u;
+    if (!off || !size) return;
+    auto it = vram_free_list.begin();
+    while (it != vram_free_list.end() && it->off < off) ++it;
+    it = vram_free_list.insert(it, { off, size });
+    // merge with next
+    auto nx = it + 1;
+    if (nx != vram_free_list.end() && it->off + it->size == nx->off)
+    {
+        it->size += nx->size;
+        vram_free_list.erase(nx);
+    }
+    // merge with previous
+    if (it != vram_free_list.begin())
+    {
+        auto pv = it - 1;
+        if (pv->off + pv->size == it->off)
+        {
+            pv->size += it->size;
+            vram_free_list.erase(it);
+        }
+    }
+}
+
+static void vram_drop_cache_copy(PSPTextureTile *tile)
+{
+    if (!tile->vramSize) return;
+    vram_free_raw(tile->vramOff, tile->vramSize);
+    tile->vramOff = 0;
+    tile->vramSize = 0;
+    auto it = std::find(vram_cached.begin(), vram_cached.end(), tile);
+    if (it != vram_cached.end()) vram_cached.erase(it);
+}
+
+// evicts the least recently used cache copy that was not used by this frame or the previous one
+// (a working set bigger than VRAM then stays partly in RAM instead of thrashing every frame);
+// render targets may evict anything not used by the frame being built
+static bool vram_evict_one(bool for_rt = false)
+{
+    PSPTextureTile *lru = nullptr;
+    const uint32_t keep_from = for_rt ? vram_frame : vram_frame - 1;
+    for (auto *t : vram_cached)
+        if (t->lastUse < keep_from && (!lru || t->lastUse < lru->lastUse)) lru = t;
+    if (!lru) return false;
+    vram_drop_cache_copy(lru);
+    vram_stat_evicts++;
+    return true;
+}
+
+static uint32_t vram_alloc(uint32_t size, bool for_rt = false)
+{
+    for (;;)
+    {
+        uint32_t off = vram_alloc_raw(size);
+        if (off) return off;
+        if (!vram_evict_one(for_rt)) return 0;
+    }
+}
+
+static uint32_t vram_free_total()
+{
+    uint32_t n = 0;
+    for (auto &b : vram_free_list) n += b.size;
+    return n;
+}
+
+size_t PSPTextureTile::memSize() const
+{
+    return (size_t)stride * height * bpp_of(psm);
+}
+
+PSPTexture::~PSPTexture()
+{
+    if (_tiles)
+    {
+        for (size_t i = 0; i < _numTiles; ++i)
+        {
+            auto &t = _tiles[i];
+            if (RenderTarget && t.vramOff && !t.vramSize)
+                vram_free_raw(t.vramOff, t.memSize());
+            else
+            {
+                vram_drop_cache_copy(&t);
+                tex_free(t.data);
+            }
+        }
+        delete[] _tiles;
+    }
+}
+
+size_t PSPTexture::GetMemSize() const
+{
+    size_t sz = 0u;
+    for (size_t i = 0; i < _numTiles; ++i)
+        if (!(RenderTarget && _tiles[i].vramOff))
+            sz += _tiles[i].memSize();
+    return sz;
+}
+
+const GfxFilterInfo PSPGfxFilter::FilterInfo = GfxFilterInfo("StdScale", "Nearest-neighbour");
+const GfxFilterInfo PSPLinearGfxFilter::FilterInfo = GfxFilterInfo("Linear", "Linear interpolation");
+
+class PSPDisplayModeList : public IGfxModeList
+{
+public:
+    int GetModeCount() const override { return 1; }
+    bool GetMode(int index, DisplayMode &mode) const override
+    {
+        if (index != 0) return false;
+        mode = DisplayMode(GraphicResolution(SCR_W, SCR_H, 16));
+        return true;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Driver
+// ---------------------------------------------------------------------------
+PSPGraphicsDriver::PSPGraphicsDriver()
+{
+    _vmem_r_shift_32 = 0;
+    _vmem_g_shift_32 = 8;
+    _vmem_b_shift_32 = 16;
+    _vmem_a_shift_32 = 24;
+}
+
+PSPGraphicsDriver::~PSPGraphicsDriver()
+{
+    PSPGraphicsDriver::UnInit();
+}
+
+void PSPGraphicsDriver::InitGe()
+{
+    if (_geReady) return;
+    vram_reset();
+    _drawFbp = 0;
+    _dispFbp = FB_SIZE;
+    sceGuInit();
+    sceGuStart(GU_DIRECT, ge_list());
+    sceGuDrawBuffer(GU_PSM_5650, (void *)_drawFbp, FB_STRIDE);
+    sceGuDispBuffer(SCR_W, SCR_H, (void *)_dispFbp, FB_STRIDE);
+    sceGuDepthBuffer((void *)(VRAM_SIZE - 16), FB_STRIDE); // unused (no depth test)
+    sceGuOffset(2048 - SCR_W / 2, 2048 - SCR_H / 2);
+    sceGuViewport(2048, 2048, SCR_W, SCR_H);
+    sceGuScissor(0, 0, SCR_W, SCR_H);
+    sceGuEnable(GU_SCISSOR_TEST);
+    sceGuDisable(GU_DEPTH_TEST);
+    sceGuDepthMask(GU_TRUE);
+    sceGuDisable(GU_CULL_FACE);
+    sceGuDisable(GU_CLIP_PLANES);
+    sceGuDisable(GU_LIGHTING);
+    sceGuDisable(GU_DITHER);
+    sceGuShadeModel(GU_FLAT);
+    sceGuEnable(GU_TEXTURE_2D);
+    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+    sceGuAlphaFunc(GU_GREATER, 0, 0xff);
+    sceGuEnable(GU_ALPHA_TEST);
+    sceGuClearColor(0xff000000);
+    sceGuClear(GU_COLOR_BUFFER_BIT);
+    sceGuFinish();
+    sceGuSync(0, 0);
+    sceDisplayWaitVblankStart();
+    sceGuDisplay(GU_TRUE);
+    _geReady = true;
+    Debug::Printf(kDbgMsg_Info, "PSPGE: GE initialized, VRAM heap %u KB", vram_free_total() / 1024);
+}
+
+void PSPGraphicsDriver::UpdateDeviceScreen(const Size &)
+{
+    _mode.Width = SCR_W;
+    _mode.Height = SCR_H;
+}
+
+void PSPGraphicsDriver::RenderSpritesAtScreenResolution(bool enabled)
+{
+    _doRenderToTexture = !enabled;
+}
+
+bool PSPGraphicsDriver::IsModeSupported(const DisplayMode &mode)
+{
+    if (mode.Width <= 0 || mode.Height <= 0)
+    {
+        SDL_SetError("Invalid resolution parameters: %d x %d", mode.Width, mode.Height);
+        return false;
+    }
+    return true;
+}
+
+void PSPGraphicsDriver::SetGraphicsFilter(PPSPFilter filter)
+{
+    _filter = filter;
+    OnSetFilter();
+    SetupViewport();
+}
+
+PGfxFilter PSPGraphicsDriver::GetGraphicsFilter() const
+{
+    return _filter;
+}
+
+void PSPGraphicsDriver::SetupNativeTarget()
+{
+    if (_nativeSurface)
+    {
+        DestroyDDB(_nativeSurface);
+        _nativeSurface = nullptr;
+        _nativeBackbuffer = BackbufferState();
+    }
+    if (!IsNativeSizeValid() || !_geReady)
+        return;
+    const Size surf_size = _srcRect.GetSize();
+    _nativeSurface = (PSPBitmap*)CreateRenderTargetDDB(surf_size.Width, surf_size.Height, 16, kTxFlags_Opaque);
+    PSPTextureTile &t = _nativeSurface->GetTexture()->_tiles[0];
+    if (!t.vramOff)
+    {
+        Debug::Printf(kDbgMsg_Warn, "PSPGE: no VRAM for the native surface, rendering at screen resolution");
+        DestroyDDB(_nativeSurface);
+        _nativeSurface = nullptr;
+        return;
+    }
+    _nativeBackbuffer = BackbufferState();
+    _nativeBackbuffer.Fbp = t.vramOff;
+    _nativeBackbuffer.Stride = t.stride;
+    _nativeBackbuffer.SurfSize = surf_size;
+    _nativeBackbuffer.RendSize = surf_size;
+    _nativeBackbuffer.Viewport = RectWH(0, 0, surf_size.Width, surf_size.Height);
+    _nativeBackbuffer.Projection = glm::ortho(0.0f, (float)surf_size.Width, 0.0f, (float)surf_size.Height, 0.0f, 1.0f);
+}
+
+void PSPGraphicsDriver::SetupViewport()
+{
+    if (!IsModeSet() || !IsRenderFrameValid())
+        return;
+    _screenBackbuffer = BackbufferState();
+    _screenBackbuffer.Screen = true;
+    _screenBackbuffer.Stride = FB_STRIDE;
+    _screenBackbuffer.SurfSize = Size(SCR_W, SCR_H);
+    _screenBackbuffer.RendSize = _srcRect.GetSize();
+    _screenBackbuffer.Viewport = _dstRect;
+    _screenBackbuffer.Projection = glm::ortho(0.0f, (float)_srcRect.GetWidth(), 0.0f, (float)_srcRect.GetHeight(), 0.0f, 1.0f);
+    _screenBackbuffer.Scaling = _scaling;
+    _screenBackbuffer.Linear = _filter && _filter->UseLinearFiltering();
+}
+
+bool PSPGraphicsDriver::SetDisplayMode(const DisplayMode &mode)
+{
+    ReleaseDisplayMode();
+    if (_initGfxCallback != nullptr)
+        _initGfxCallback(nullptr);
+    // an SDL window exists for the event code; the GE draws on its own
+    if (!sys_get_window())
+        sys_window_create("", 0, SCR_W, SCR_H, kWnd_Fullscreen, 0);
+    InitGe();
+    OnInit();
+    DisplayMode final_mode = mode;
+    final_mode.Width = SCR_W;
+    final_mode.Height = SCR_H;
+    final_mode.ColorDepth = 16;
+    OnModeSet(final_mode);
+    CreateVirtualScreen();
+    SetupNativeTarget();
+    SetupViewport();
+    return true;
+}
+
+void PSPGraphicsDriver::CreateVirtualScreen()
+{
+    if (!IsModeSet() || !IsNativeSizeValid())
+        return;
+    SetStageScreen(0, _srcRect.GetSize());
+}
+
+bool PSPGraphicsDriver::SetNativeResolution(const GraphicResolution &native_res)
+{
+    OnSetNativeRes(native_res);
+    SetupNativeTarget();
+    CreateVirtualScreen();
+    return !_srcRect.IsEmpty();
+}
+
+bool PSPGraphicsDriver::SetRenderFrame(const Rect &dst_rect)
+{
+    if (!IsNativeSizeValid())
+        return false;
+    OnSetRenderFrame(dst_rect);
+    SetupViewport();
+    return !_dstRect.IsEmpty();
+}
+
+int PSPGraphicsDriver::GetDisplayDepthForNativeDepth(int /*native_color_depth*/) const
+{
+    return 16; // the GE frame buffer is RGB565
+}
+
+IGfxModeList *PSPGraphicsDriver::GetSupportedModeList(int, int)
+{
+    return new PSPDisplayModeList();
+}
+
+void PSPGraphicsDriver::ReleaseDisplayMode()
+{
+    if (!IsModeSet())
+        return;
+    _screenBackbuffer = BackbufferState();
+    OnModeReleased();
+    ClearDrawLists();
+    ClearDrawBackups();
+    DestroyFxPool();
+    DestroyAllStageScreens();
+}
+
+void PSPGraphicsDriver::UnInit()
+{
+    OnUnInit();
+    ReleaseDisplayMode();
+    if (_nativeSurface)
+    {
+        DestroyDDB(_nativeSurface);
+        _nativeSurface = nullptr;
+        _nativeBackbuffer = BackbufferState();
+    }
+    if (_geReady)
+    {
+        sceGuDisplay(GU_FALSE);
+        sceGuTerm();
+        _geReady = false;
+    }
+    sys_window_destroy();
+}
+
+bool PSPGraphicsDriver::SetVsyncImpl(bool enabled, bool &vsync_res)
+{
+    _vsync = enabled;
+    vsync_res = enabled;
+    return true;
+}
+
+uint64_t PSPGraphicsDriver::GetAvailableTextureMemory()
+{
+    return vram_free_total();
+}
+
+int PSPGraphicsDriver::GetCompatibleBitmapFormat(int color_depth)
+{
+    if (color_depth == 8)
+        return 8;
+    if (color_depth > 8 && color_depth <= 16)
+        return 16;
+    return 32;
+}
+
+// ---------------------------------------------------------------------------
+// Textures
+// ---------------------------------------------------------------------------
+IDriverDependantBitmap *PSPGraphicsDriver::CreateDDB()
+{
+    return new PSPBitmap();
+}
+
+IDriverDependantBitmap *PSPGraphicsDriver::CreateDDB(int width, int height, int color_depth, int txflags)
+{
+    if (color_depth != GetCompatibleBitmapFormat(color_depth))
+        ge_fail("CreateDDB: bitmap colour depth not supported");
+    PSPBitmap *ddb = new PSPBitmap(width, height, color_depth, txflags);
+    ddb->SetTexture(std::shared_ptr<PSPTexture>(
+        reinterpret_cast<PSPTexture*>(CreateTexture(width, height, color_depth, txflags))));
+    return ddb;
+}
+
+IDriverDependantBitmap *PSPGraphicsDriver::CreateDDB(std::shared_ptr<Texture> txdata, int txflags)
+{
+    PSPBitmap *ddb = new PSPBitmap(txdata->Res.Width, txdata->Res.Height, txdata->Res.ColorDepth, txflags);
+    ddb->SetTexture(std::static_pointer_cast<PSPTexture>(txdata));
+    return ddb;
+}
+
+IDriverDependantBitmap *PSPGraphicsDriver::CreateRenderTargetDDB(int width, int height, int color_depth, int txflags)
+{
+    txflags |= kTxFlags_RenderTarget;
+    auto txdata = std::shared_ptr<PSPTexture>(
+        reinterpret_cast<PSPTexture*>(CreateTexture(width, height, color_depth, txflags)));
+    PSPBitmap *ddb = new PSPBitmap(width, height, color_depth, txflags);
+    ddb->SetTexture(txdata);
+    return ddb;
+}
+
+std::shared_ptr<Texture> PSPGraphicsDriver::GetTexture(IDriverDependantBitmap *ddb)
+{
+    return std::static_pointer_cast<Texture>((reinterpret_cast<PSPBitmap*>(ddb))->GetSharedTexture());
+}
+
+Texture *PSPGraphicsDriver::CreateTexture(int width, int height, int color_depth, int txflags)
+{
+    assert(width > 0 && height > 0);
+    const bool as_render_target = (txflags & kTxFlags_RenderTarget) != 0;
+    auto *txdata = new PSPTexture(GraphicResolution(width, height, color_depth), as_render_target);
+    PSPTextureTile *t = new PSPTextureTile[1];
+    t->x = 0; t->y = 0; t->width = width; t->height = height;
+    t->allocWidth = pow2_at_least(width);
+    t->allocHeight = pow2_at_least(height);
+    if (as_render_target)
+    {
+        // render targets live in VRAM, buffer width a multiple of 64 pixels; RGB565 when opaque,
+        // else 5551 (the GE writes the fragment alpha into the alpha bit)
+        t->psm = (txflags & kTxFlags_Opaque) ? GU_PSM_5650 : GU_PSM_5551;
+        t->stride = (width + 63) & ~63;
+        uint32_t off = (width <= 1024 && height <= 1024) ? vram_alloc(t->memSize(), true) : 0;
+        if (off)
+        {
+            t->vramOff = off;
+            t->data = vram_cpu(off);
+            memset(t->data, 0, t->memSize());
+        }
+        else
+        {
+            Debug::Printf(kDbgMsg_Warn, "PSPGE: no VRAM for a %dx%d render target", width, height);
+            t->stride = (width + 7) & ~7;
+            t->data = tex_alloc(t->memSize());
+            if (t->data) memset(t->data, 0, t->memSize());
+        }
+    }
+    else
+    {
+        if (color_depth == 8)
+        {
+            t->psm = GU_PSM_T8;
+            t->stride = (width + 15) & ~15;
+        }
+        else
+        {
+            t->psm = (txflags & kTxFlags_Opaque) ? GU_PSM_5650 : (color_depth == 32 ? GU_PSM_4444 : GU_PSM_5551);
+            t->stride = (width + 7) & ~7;
+        }
+        t->data = tex_alloc(t->memSize());
+        if (!t->data)
+            ge_fail(String::FromFormat("CreateTexture: out of memory (%dx%d)", width, height));
+    }
+    txdata->_tiles = t;
+    txdata->_numTiles = 1;
+    return txdata;
+}
+
+void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *bitmap, bool has_alpha, bool opaque)
+{
+    const int w = std::min(tile->width, bitmap->GetWidth());
+    const int h = std::min(tile->height, bitmap->GetHeight());
+    const int depth = bitmap->GetColorDepth();
+    if (!tile->data) return;
+    if (depth == 8)
+    {
+        tile->psm = GU_PSM_T8;
+        for (int y = 0; y < h; ++y)
+            memcpy(tile->data + y * tile->stride, bitmap->GetScanLine(y), w);
+    }
+    else if (depth == 16)
+    {
+        tile->psm = opaque ? GU_PSM_5650 : GU_PSM_5551;
+        for (int y = 0; y < h; ++y)
+        {
+            const uint16_t *src = (const uint16_t *)bitmap->GetScanLine(y);
+            uint16_t *dst = (uint16_t *)(tile->data + y * tile->stride * 2);
+            if (opaque)
+            {
+                for (int x = 0; x < w; ++x)
+                {
+                    const uint16_t p = src[x];
+                    dst[x] = (uint16_t)(((p & 0x1F) << 11) | (p & 0x7E0) | (p >> 11));
+                }
+            }
+            else
+            {
+                for (int x = 0; x < w; ++x)
+                {
+                    const uint16_t p = src[x];
+                    dst[x] = (p == MASK_COLOR_16) ? 0 :
+                        (uint16_t)(0x8000 | ((p & 0x1F) << 10) | (((p >> 6) & 0x1F) << 5) | (p >> 11));
+                }
+            }
+        }
+    }
+    else // 32-bit
+    {
+        tile->psm = opaque ? GU_PSM_5650 : (has_alpha ? GU_PSM_4444 : GU_PSM_5551);
+        for (int y = 0; y < h; ++y)
+        {
+            const uint32_t *src = (const uint32_t *)bitmap->GetScanLine(y);
+            uint16_t *dst = (uint16_t *)(tile->data + y * tile->stride * 2);
+            for (int x = 0; x < w; ++x)
+            {
+                const uint32_t p = src[x];
+                const uint32_t r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
+                if (opaque)
+                    dst[x] = (uint16_t)(((b >> 3) << 11) | ((g >> 2) << 5) | (r >> 3));
+                else if (has_alpha)
+                    dst[x] = (uint16_t)(((p >> 28) << 12) | ((b >> 4) << 8) | ((g >> 4) << 4) | (r >> 4));
+                else
+                    dst[x] = ((p & 0xFFFFFF) == (MASK_COLOR_32 & 0xFFFFFF)) ? 0 :
+                        (uint16_t)(0x8000 | ((b >> 3) << 10) | ((g >> 3) << 5) | (r >> 3));
+            }
+        }
+    }
+    if ((uintptr_t)tile->data < 0x40000000u)
+        sceKernelDcacheWritebackRange(tile->data, tile->memSize());
+    tile->dirty = true;
+}
+
+void PSPGraphicsDriver::UpdateDDBFromBitmap(IDriverDependantBitmap *ddb, const Bitmap *bitmap, bool has_alpha)
+{
+    PSPBitmap *target = (PSPBitmap*)ddb;
+    UpdateTexture(target->GetTexture(), bitmap, has_alpha, target->IsOpaque());
+    target->SetHasAlpha(has_alpha);
+}
+
+void PSPGraphicsDriver::UpdateTexture(Texture *txdata, const Bitmap *bitmap, bool has_alpha, bool opaque)
+{
+    if (bitmap->GetColorDepth() != txdata->Res.ColorDepth)
+        ge_fail("UpdateDDBFromBitmap: mismatched colour depths");
+    if (txdata->Res.Width != bitmap->GetWidth() || txdata->Res.Height != bitmap->GetHeight())
+        ge_fail("UpdateDDBFromBitmap: mismatched bitmap size");
+    auto *pspdata = reinterpret_cast<PSPTexture*>(txdata);
+    for (size_t i = 0; i < pspdata->_numTiles; ++i)
+        UpdateTextureRegion(&pspdata->_tiles[i], bitmap, has_alpha, opaque);
+}
+
+void PSPGraphicsDriver::DestroyDDB(IDriverDependantBitmap* ddb)
+{
+    // Remove deleted DDB from backups
+    if (((PSPBitmap*)ddb)->IsRenderTarget())
+    {
+        for (auto &backup_rt : _backupBatches)
+        {
+            if (backup_rt.RenderTarget == ddb)
+            {
+                backup_rt.RenderTarget = nullptr;
+                backup_rt.Skip = true;
+            }
+        }
+    }
+    for (auto &backup_spr : _backupSpriteList)
+    {
+        if (backup_spr.ddb == ddb)
+            backup_spr.skip = true;
+    }
+    delete (PSPBitmap*)ddb;
+}
+
+uint32_t PSPGraphicsDriver::VramAlloc(uint32_t size, bool) { return vram_alloc(size); }
+void PSPGraphicsDriver::VramFree(uint32_t off, uint32_t size) { vram_free_raw(off, size); }
+void PSPGraphicsDriver::VramEvictOne() { vram_evict_one(); }
+
+// Makes (or refreshes) the VRAM copy of a texture; the GE does the copy inside the display list.
+int psp_ge_vram_cache = 1; // [graphics] psp_vram_cache in psp.cfg
+bool PSPGraphicsDriver::VramCacheTile(PSPTextureTile *tile)
+{
+    if (!psp_ge_vram_cache)
+        return false;
+    const uint32_t size = tile->memSize();
+    if (size > VRAM_CACHE_MAX_TILE || (size & 15) || ((tile->stride * bpp_of(tile->psm)) & 15) ||
+        tile->stride * bpp_of(tile->psm) / 2 > 1024)
+        return false;
+    if (!tile->vramSize)
+    {
+        uint32_t off = vram_alloc(size);
+        if (!off) return false;
+        tile->vramOff = off;
+        tile->vramSize = size;
+        tile->dirty = true;
+        vram_cached.push_back(tile);
+    }
+    if (tile->dirty)
+    {
+        // copy as 16-bit pixels (8-bit textures: half the width)
+        const int bpp = bpp_of(tile->psm);
+        const int row_px16 = tile->stride * bpp / 2;
+        const int w16 = row_px16; // whole rows
+        int rows = tile->height;
+        // GE transfers are limited to 512 rows/1024 wide per call
+        for (int y = 0; y < rows; y += 512)
+        {
+            int n = std::min(512, rows - y);
+            sceGuCopyImage(GU_PSM_4444, 0, 0, std::min(w16, 1024), n, row_px16,
+                tile->data + y * tile->stride * bpp,
+                0, 0, row_px16, vram_ge(tile->vramOff + y * tile->stride * bpp));
+        }
+        sceGuTexSync();
+        sceGuTexFlush();
+        tile->dirty = false;
+        vram_stat_uploads++;
+    }
+    return true;
+}
+
+void PSPGraphicsDriver::UpdateClut()
+{
+    for (int i = 0; i < 256; ++i)
+    {
+        const uint32_t r = (palette[i].r << 2) | (palette[i].r >> 4);
+        const uint32_t g = (palette[i].g << 2) | (palette[i].g >> 4);
+        const uint32_t b = (palette[i].b << 2) | (palette[i].b >> 4);
+        const uint32_t c = 0xFF000000u | (b << 16) | (g << 8) | r;
+        clut_opaque[i] = c;
+        clut_trans[i] = i == 0 ? 0 : c;
+    }
+    sceKernelDcacheWritebackRange(clut_opaque, sizeof(clut_opaque));
+    sceKernelDcacheWritebackRange(clut_trans, sizeof(clut_trans));
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+void PSPGraphicsDriver::BeginList()
+{
+    if (_listOpen) return;
+    sceGuStart(GU_DIRECT, ge_list());
+    sceGuTexFlush();
+    _listOpen = true;
+    vram_frame = ++_frame;
+}
+
+void PSPGraphicsDriver::EndList()
+{
+    if (!_listOpen) return;
+    sceGuFinish();
+    sceGuSync(0, 0);
+    _listOpen = false;
+}
+
+void PSPGraphicsDriver::BindSurface(uint32_t fbp, int stride, const Size &surf, bool clear, int psm)
+{
+    sceGuDrawBufferList(psm, (void *)fbp, stride);
+    ge_region(std::min(surf.Width, 1024), std::min(surf.Height, 1024));
+    ge_scissor(0, 0, surf.Width, surf.Height);
+    if (clear)
+    {
+        GeVertexC *v = (GeVertexC *)sceGuGetMemory(2 * sizeof(GeVertexC));
+        v[0].color = v[1].color = psm == GU_PSM_5650 ? 0xFF000000 : 0;
+        v[0].x = 0; v[0].y = 0; v[0].z = 0;
+        v[1].x = (float)surf.Width; v[1].y = (float)surf.Height; v[1].z = 0;
+        sceGuDisable(GU_TEXTURE_2D);
+        sceGuDisable(GU_BLEND);
+        sceGuDisable(GU_ALPHA_TEST);
+        sceGuDrawArray(GU_SPRITES, GE_VTYPE_NOTEX, 2, nullptr, v);
+        sceGuEnable(GU_TEXTURE_2D);
+        sceGuEnable(GU_BLEND);
+        sceGuEnable(GU_ALPHA_TEST);
+    }
+}
+
+void PSPGraphicsDriver::SetBackbufferState(BackbufferState *state, bool clear)
+{
+    _currentBackbuffer = state;
+    const uint32_t fbp = state->Screen ? _drawFbp : state->Fbp;
+    BindSurface(fbp, state->Stride, state->SurfSize, clear, state->Psm);
+    _curViewport = state->Viewport;
+    ge_scissor(_curViewport.Left, _curViewport.Top, _curViewport.Right + 1, _curViewport.Bottom + 1);
+    sceGuTexFilter(state->Linear ? GU_LINEAR : GU_NEAREST, state->Linear ? GU_LINEAR : GU_NEAREST);
+}
+
+void PSPGraphicsDriver::SetScissor(const Rect &clip, bool render_on_texture, const Size &surface_size)
+{
+    Rect scissor;
+    if (!clip.IsEmpty())
+        scissor = render_on_texture ? clip : _currentBackbuffer->Scaling.ScaleRange(clip);
+    else
+        scissor = render_on_texture ? RectWH(surface_size) : _currentBackbuffer->Viewport;
+    scissor = ClampToRect(RectWH(surface_size), scissor);
+    ge_scissor(scissor.Left, scissor.Top, scissor.Right + 1, scissor.Bottom + 1);
+}
+
+void PSPGraphicsDriver::SetRenderTarget(const PSPSpriteBatch *batch, Size &surface_sz,
+    Size &rend_sz, glm::mat4 &projection, Rect &viewport, bool clear)
+{
+    PSPBitmap *rt = batch ? (PSPBitmap*)batch->RenderTarget : nullptr;
+    PSPTextureTile *t = rt && rt->GetTexture() ? &rt->GetTexture()->_tiles[0] : nullptr;
+    if (t && t->vramOff && !t->vramSize)
+    {
+        surface_sz = Size(rt->GetWidth(), rt->GetHeight());
+        rend_sz = surface_sz;
+        projection = glm::ortho(0.0f, (float)surface_sz.Width, 0.0f, (float)surface_sz.Height, 0.0f, 1.0f);
+        viewport = RectWH(0, 0, surface_sz.Width, surface_sz.Height);
+        BindSurface(t->vramOff, t->stride, surface_sz, clear, t->psm);
+    }
+    else
+    {
+        surface_sz = _currentBackbuffer->SurfSize;
+        rend_sz = _currentBackbuffer->RendSize;
+        projection = _currentBackbuffer->Projection;
+        viewport = _currentBackbuffer->Viewport;
+        const uint32_t fbp = _currentBackbuffer->Screen ? _drawFbp : _currentBackbuffer->Fbp;
+        BindSurface(fbp, _currentBackbuffer->Stride, surface_sz, false, _currentBackbuffer->Psm);
+        ge_scissor(viewport.Left, viewport.Top, viewport.Right + 1, viewport.Bottom + 1);
+        if (clear && !_currentBackbuffer->Screen) {}
+    }
+    _curViewport = viewport;
+    sceGuTexFlush();
+}
+
+void PSPGraphicsDriver::BindTile(PSPTextureTile *tile)
+{
+    tile->lastUse = _frame;
+    if (tile->psm == GU_PSM_T8)
+        sceGuClutMode(GU_PSM_8888, 0, 0xff, 0);
+}
+
+void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw_y,
+    const glm::mat4 &projection, const glm::mat4 &matGlobal,
+    const SpriteColorTransform &color, const Size &rend_sz)
+{
+    const int alpha = (color.Alpha * bmpToDraw->GetAlpha()) / 255;
+    if (alpha <= 0)
+        return;
+    int tint_r, tint_g, tint_b, tint_sat, light_lev;
+    bmpToDraw->GetTint(tint_r, tint_g, tint_b, tint_sat);
+    light_lev = bmpToDraw->GetLightLevel();
+    uint32_t r = 255, g = 255, b = 255;
+    bool add = false;
+    if (tint_sat > 0)
+    {
+        // GE has no luminance tint: multiply by the tint colour mixed with white
+        float s = tint_sat / 255.f;
+        float lum = (light_lev > 0) ? light_lev / 255.f : 1.f;
+        if (lum > 1.f) lum = 1.f;
+        r = (uint32_t)((255 * (1 - s) + tint_r * s) * lum);
+        g = (uint32_t)((255 * (1 - s) + tint_g * s) * lum);
+        b = (uint32_t)((255 * (1 - s) + tint_b * s) * lum);
+    }
+    else if (light_lev > 0 && light_lev < 256)
+    {
+        // darker: same scale as the software / OpenGL renderers
+        r = g = b = (uint32_t)((light_lev * 192) / 256 + 64);
+    }
+    else if (light_lev > 256)
+    {
+        add = true; // brighter: texture + vertex colour
+        r = g = b = (uint32_t)std::min(255, (light_lev - 256) / 2);
+    }
+    const uint32_t vcolor = ((uint32_t)alpha << 24) | (b << 16) | (g << 8) | r;
+
+    auto *txdata = bmpToDraw->GetTexture();
+    if (!txdata || !txdata->_numTiles)
+        return;
+    PSPTextureTile *tile = &txdata->_tiles[0];
+    if (!tile->data)
+        return;
+
+    float width = bmpToDraw->GetWidthToRender();
+    float height = bmpToDraw->GetHeightToRender();
+    float thisX = draw_x, thisY = draw_y;
+    float widthToScale = width, heightToScale = height;
+    if ((bmpToDraw->GetFlip() & kFlip_Horizontal) != 0)
+    {
+        widthToScale = -widthToScale;
+        thisX += width;
+    }
+    if ((bmpToDraw->GetFlip() & kFlip_Vertical) != 0)
+    {
+        heightToScale = -heightToScale;
+        thisY += height;
+    }
+    thisX = (-(rend_sz.Width / 2.0f)) + thisX;
+    thisY = (rend_sz.Height / 2.0f) - thisY;
+    glm::mat4 transform = projection;
+    transform = glmex::translate(transform, rend_sz.Width / 2.0f, rend_sz.Height / 2.0f);
+    transform = transform * matGlobal;
+    transform = glmex::transform2d(transform, thisX, thisY, widthToScale, heightToScale, 0.f);
+    // the unit quad (0,0)-(1,-1) in NDC, then in surface pixels (top-down)
+    const glm::vec4 p0 = transform * glm::vec4(0.f, 0.f, 0.f, 1.f);
+    const glm::vec4 p1 = transform * glm::vec4(1.f, -1.f, 0.f, 1.f);
+    const Rect &vp = _curViewport;
+    const float vw = (float)vp.GetWidth(), vh = (float)vp.GetHeight();
+    const float sx0 = vp.Left + (p0.x + 1.f) * 0.5f * vw;
+    const float sx1 = vp.Left + (p1.x + 1.f) * 0.5f * vw;
+    const float sy0 = vp.Top + (1.f - p0.y) * 0.5f * vh;
+    const float sy1 = vp.Top + (1.f - p1.y) * 0.5f * vh;
+    if (ge_dump)
+        Debug::Printf(kDbgMsg_Info, "GEDUMP spr %dx%d at %d,%d -> (%.1f,%.1f)-(%.1f,%.1f) psm %d a %d vp %d,%d %dx%d rt %d",
+            tile->width, tile->height, draw_x, draw_y, sx0, sy0, sx1, sy1, tile->psm, alpha,
+            vp.Left, vp.Top, vp.GetWidth(), vp.GetHeight(), (int)txdata->RenderTarget);
+
+    // texture source: VRAM cache copy when possible
+    const bool is_rt = txdata->RenderTarget && tile->vramOff && !tile->vramSize;
+    const uint8_t *base;
+    if (is_rt)
+        base = (const uint8_t *)vram_ge(tile->vramOff);
+    else if (VramCacheTile(tile))
+        base = (const uint8_t *)vram_ge(tile->vramOff);
+    else
+        base = tile->data;
+    BindTile(tile);
+    const int bpp = bpp_of(tile->psm);
+
+    if (tile->psm == GU_PSM_T8)
+        sceGuClutLoad(32, bmpToDraw->IsOpaque() ? clut_opaque : clut_trans);
+    sceGuTexMode(tile->psm, 0, 0, 0);
+    if (add)
+        sceGuTexFunc(GU_TFX_ADD, GU_TCC_RGBA);
+    else
+        sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    const bool linear = (_smoothScaling && bmpToDraw->GetUseResampler() &&
+        bmpToDraw->GetSizeToRender() != bmpToDraw->GetSize()) || (_currentBackbuffer && _currentBackbuffer->Linear && is_rt);
+    if (linear)
+        sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+
+    const int tw = tile->width, th = tile->height;
+    const float dxdu = (sx1 - sx0) / tw, dydv = (sy1 - sy0) / th;
+    const int STRIP = 64;
+    for (int v0 = 0; v0 < th; v0 += 512)
+    {
+        const int rows = std::min(512, th - v0);
+        const int tex_h = std::min(512, pow2_at_least(rows + (linear ? 1 : 0)));
+        const float ya = sy0 + v0 * dydv, yb = sy0 + (v0 + rows) * dydv;
+        for (int u0 = 0; u0 < tw; u0 += STRIP)
+        {
+            const int cols = std::min(STRIP, tw - u0);
+            const uint8_t *tbp = base + (size_t)v0 * tile->stride * bpp + (size_t)u0 * bpp;
+            // declared 128 wide: linear filtering reads the next strip's texels, not a clamped edge
+            sceGuTexImage(0, linear ? 128 : 64, tex_h, tile->stride, tbp);
+            const float xa = sx0 + u0 * dxdu, xb = sx0 + (u0 + cols) * dxdu;
+            GeVertex *v = (GeVertex *)sceGuGetMemory(2 * sizeof(GeVertex));
+            float ua = 0.f, ub = (float)cols, va = 0.f, vb = (float)rows;
+            float x0 = xa, x1 = xb, y0 = ya, y1 = yb;
+            if (x1 < x0) { std::swap(x0, x1); std::swap(ua, ub); }
+            if (y1 < y0) { std::swap(y0, y1); std::swap(va, vb); }
+            v[0].u = ua; v[0].v = va; v[0].color = vcolor; v[0].x = x0; v[0].y = y0; v[0].z = 0;
+            v[1].u = ub; v[1].v = vb; v[1].color = vcolor; v[1].x = x1; v[1].y = y1; v[1].z = 0;
+            sceGuDrawArray(GU_SPRITES, GE_VTYPE, 2, nullptr, v);
+        }
+    }
+    if (linear && !(_currentBackbuffer && _currentBackbuffer->Linear))
+        sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    else if (!linear && _currentBackbuffer && _currentBackbuffer->Linear)
+        sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+}
+
+void PSPGraphicsDriver::Render()
+{
+    Render(0, 0, kFlip_None);
+}
+
+void PSPGraphicsDriver::Render(int /*xoff*/, int /*yoff*/, GraphicFlip /*flip*/)
+{
+    RenderAndPresent(true);
+}
+
+void PSPGraphicsDriver::RenderToBackBuffer()
+{
+    RenderImpl(true);
+}
+
+void PSPGraphicsDriver::Render(IDriverDependantBitmap *target)
+{
+    PSPBitmap *bitmap = (PSPBitmap*)target;
+    PSPTextureTile *t = bitmap->GetTexture() ? &bitmap->GetTexture()->_tiles[0] : nullptr;
+    if (!t || !t->vramOff || t->vramSize)
+        return; // not a VRAM render target
+    BackbufferState backbuffer;
+    backbuffer.Fbp = t->vramOff;
+    backbuffer.Stride = t->stride;
+    backbuffer.Psm = t->psm;
+    backbuffer.SurfSize = bitmap->GetSize();
+    backbuffer.RendSize = bitmap->GetSize();
+    backbuffer.Viewport = RectWH(0, 0, bitmap->GetWidth(), bitmap->GetHeight());
+    backbuffer.Projection = glm::ortho(0.0f, (float)bitmap->GetWidth(), 0.0f, (float)bitmap->GetHeight(), 0.0f, 1.0f);
+    BeginList();
+    UpdateClut();
+    RenderToSurface(&backbuffer, true);
+    EndList();
+}
+
+void PSPGraphicsDriver::RenderAndPresent(bool clearDrawListAfterwards)
+{
+    RenderImpl(clearDrawListAfterwards);
+    // present: the frame just drawn becomes the displayed one at the next vblank
+    if (_vsync)
+        sceDisplayWaitVblankStart();
+    sceDisplaySetFrameBuf(vram_cpu(_drawFbp) - 0x40000000u, FB_STRIDE, PSP_DISPLAY_PIXEL_FORMAT_565,
+        PSP_DISPLAY_SETBUF_NEXTFRAME);
+    std::swap(_drawFbp, _dispFbp);
+}
+
+void PSPGraphicsDriver::RenderImpl(bool clearDrawListAfterwards)
+{
+    ge_dump = (_frame == 1500 || _frame == 3000);
+    if (ge_dump)
+        Debug::Printf(kDbgMsg_Info, "GEDUMP frame %u native %d src %dx%d dst %d,%d %dx%d list %u", _frame,
+            (int)(_doRenderToTexture && _nativeSurface), _srcRect.GetWidth(), _srcRect.GetHeight(),
+            _dstRect.Left, _dstRect.Top, _dstRect.GetWidth(), _dstRect.GetHeight(), (unsigned)_spriteList.size());
+    BeginList();
+    UpdateClut();
+    const bool to_native = _doRenderToTexture && _nativeSurface;
+    RenderToSurface(to_native ? &_nativeBackbuffer : &_screenBackbuffer, clearDrawListAfterwards);
+    if (to_native)
+    {
+        // draw the native surface on the screen
+        SetBackbufferState(&_screenBackbuffer, true);
+        RenderTexture(_nativeSurface, 0, 0, _screenBackbuffer.Projection, glmex::identity(),
+            SpriteColorTransform(), _srcRect.GetSize());
+    }
+    EndList();
+    ge_dump = false;
+    if (lr_tenths() > 0)
+    {
+        static unsigned last_log;
+        unsigned t = lr_tenths();
+        if (t / 100 != last_log)
+        {
+            last_log = t / 100;
+            Debug::Printf(kDbgMsg_Info, "PSPGE: vram free %u KB, cached %u, uploads %u, evicts %u",
+                vram_free_total() / 1024, (unsigned)vram_cached.size(), vram_stat_uploads, vram_stat_evicts);
+        }
+    }
+}
+
+void PSPGraphicsDriver::RenderToSurface(BackbufferState *state, bool clearDrawListAfterwards)
+{
+    SetBackbufferState(state, true);
+    _stageMatrixes.Projection = _currentBackbuffer->Projection;
+    RenderSpriteBatches();
+    if (clearDrawListAfterwards)
+    {
+        BackupDrawLists();
+        ClearDrawLists();
+    }
+    ResetFxPool();
+}
+
+void PSPGraphicsDriver::RenderSpriteBatches()
+{
+    assert(_currentBackbuffer);
+    while (_actSpriteBatch != UINT32_MAX)
+        EndSpriteBatch();
+    if (_spriteBatchDesc.size() == 0)
+        return;
+
+    // Same nested render-target walk as the OpenGL renderer
+    std::stack<unsigned> rt_parents;
+    const PSPBitmap *back_buffer = nullptr;
+    const PSPBitmap *cur_rt = back_buffer;
+    Size surface_sz = _currentBackbuffer->SurfSize;
+    Size rend_sz = _currentBackbuffer->RendSize;
+    glm::mat4 use_projection = _currentBackbuffer->Projection;
+    Rect viewport = _currentBackbuffer->Viewport;
+    const size_t last_batch_to_rend = _spriteBatchDesc.size() - 1;
+    for (size_t cur_bat = 0u, last_bat = 0u, cur_spr = 0u; last_bat <= last_batch_to_rend;)
+    {
+        const auto &batch = _spriteBatches[cur_bat];
+        const bool new_batch = cur_bat == last_bat;
+        if (new_batch)
+        {
+            if (rt_parents.empty() || batch.RenderTarget)
+                rt_parents.push(cur_bat);
+            else
+                rt_parents.push(rt_parents.top());
+        }
+        if (_spriteBatchRange[cur_bat].first < _spriteBatchRange[cur_bat].second)
+        {
+            const auto &rt_parent = _spriteBatches[rt_parents.top()];
+            const PSPBitmap *want_rt = (const PSPBitmap*)rt_parent.RenderTarget;
+            if (want_rt != cur_rt)
+            {
+                cur_rt = want_rt;
+                SetRenderTarget(&rt_parent, surface_sz, rend_sz, use_projection, viewport, new_batch);
+            }
+        }
+        if (ge_dump)
+            Debug::Printf(kDbgMsg_Info, "GEDUMP batch %u parent %d vp %d,%d %dx%d rt %p sprites %u..%u",
+                (unsigned)cur_bat, (int)_spriteBatchDesc[cur_bat].Parent, batch.Viewport.Left, batch.Viewport.Top,
+                batch.Viewport.GetWidth(), batch.Viewport.GetHeight(), batch.RenderTarget,
+                (unsigned)_spriteBatchRange[cur_bat].first, (unsigned)_spriteBatchRange[cur_bat].second);
+        if ((cur_spr < _spriteList.size()) && (cur_bat == _spriteList[cur_spr].node))
+        {
+            SetScissor(batch.Viewport, (cur_rt != back_buffer), surface_sz);
+            _stageMatrixes.World = batch.Matrix;
+            _rendSpriteBatch = batch.ID;
+            cur_spr = RenderSpriteBatch(batch, cur_spr, use_projection, rend_sz);
+        }
+        const uint32_t was_bat = cur_bat;
+        while ((cur_bat != UINT32_MAX) && (cur_spr >= _spriteBatchRange[cur_bat].second) &&
+            ((last_bat == last_batch_to_rend) || (_spriteBatchDesc[last_bat + 1].Parent != cur_bat)))
+        {
+            rt_parents.pop();
+            cur_bat = _spriteBatchDesc[cur_bat].Parent;
+        }
+        if ((was_bat == cur_bat) || (cur_bat == UINT32_MAX))
+        {
+            cur_bat = ++last_bat;
+        }
+    }
+    SetRenderTarget(nullptr, surface_sz, rend_sz, use_projection, viewport, false);
+    _rendSpriteBatch = UINT32_MAX;
+    _stageMatrixes.World = _spriteBatches[0].Matrix;
+}
+
+size_t PSPGraphicsDriver::RenderSpriteBatch(const PSPSpriteBatch &batch, size_t from,
+    const glm::mat4 &projection, const Size &surface_size)
+{
+    if (batch.Skip)
+    {
+        for (; (from < _spriteList.size()) && (_spriteList[from].node == batch.ID); ++from);
+        return from;
+    }
+    for (; (from < _spriteList.size()) && (_spriteList[from].node == batch.ID); ++from)
+    {
+        const auto &e = _spriteList[from];
+        if (e.skip)
+            continue;
+        switch (reinterpret_cast<uintptr_t>(e.ddb))
+        {
+        case DRAWENTRY_STAGECALLBACK:
+        {
+            int sx, sy;
+            if (auto *ddb = DoSpriteEvtCallback(e.x, 0, sx, sy))
+                RenderTexture((PSPBitmap*)ddb, sx, sy, projection, batch.Matrix, batch.Color, surface_size);
+            break;
+        }
+        default:
+            RenderTexture(e.ddb, e.x, e.y, projection, batch.Matrix, batch.Color, surface_size);
+            break;
+        }
+    }
+    return from;
+}
+
+void PSPGraphicsDriver::InitSpriteBatch(size_t index, const SpriteBatchDesc &desc)
+{
+    // Identical to the OpenGL renderer
+    float flip_sx = 1.f, flip_sy = 1.f;
+    switch (desc.Flip)
+    {
+    case kFlip_Vertical: flip_sx = -flip_sx; break;
+    case kFlip_Horizontal: flip_sy = -flip_sy; break;
+    case kFlip_Both: flip_sx = -flip_sx; flip_sy = -flip_sy; break;
+    default: break;
+    }
+    glm::mat4 mflip = glmex::scale(flip_sx, flip_sy);
+    glm::mat4 model = mflip;
+    float scaled_offx = _srcRect.GetWidth() * ((1.f - desc.Transform.ScaleX) * 0.5f);
+    float scaled_offy = _srcRect.GetHeight() * ((1.f - desc.Transform.ScaleY) * 0.5f);
+    model = glmex::translate(model, -scaled_offx, -(-scaled_offy));
+    glm::mat4 msrt = glmex::make_transform2d((float)desc.Transform.X, (float)-desc.Transform.Y,
+        desc.Transform.ScaleX, desc.Transform.ScaleY, 0.f);
+    model = model * msrt;
+    glm::mat4 mat_viewport = glmex::make_transform2d(
+        (float)desc.Transform.X, (float)desc.Transform.Y,
+        desc.Transform.ScaleX, desc.Transform.ScaleY, 0.f);
+    glm::mat4 vp_flip_off = glmex::translate(
+        _srcRect.GetWidth() * ((1.f - flip_sx) * 0.5f),
+        _srcRect.GetHeight() * ((1.f - flip_sy) * 0.5f));
+    mat_viewport = mflip * mat_viewport;
+    mat_viewport = vp_flip_off * mat_viewport;
+    Rect viewport = desc.Viewport;
+    if ((desc.Parent != UINT32_MAX) && !desc.RenderTarget)
+    {
+        const auto &parent = _spriteBatches[desc.Parent];
+        model = parent.Matrix * model;
+        mat_viewport = parent.ViewportMat * mat_viewport;
+        if (!viewport.IsEmpty())
+        {
+            viewport = glmex::full_transform(viewport, parent.ViewportMat);
+            viewport = ClampToRect(parent.Viewport, viewport);
+        }
+        else
+        {
+            viewport = parent.Viewport;
+        }
+    }
+    else if (viewport.IsEmpty())
+    {
+        viewport = desc.RenderTarget ?
+            RectWH(0, 0, desc.RenderTarget->GetWidth(), desc.RenderTarget->GetHeight()) :
+            _srcRect;
+    }
+    if (_spriteBatches.size() <= index)
+        _spriteBatches.resize(index + 1);
+    _spriteBatches[index] = PSPSpriteBatch(index, (PSPBitmap*)desc.RenderTarget,
+        viewport, model, mat_viewport, desc.Transform.Color);
+    SetStageScreen(index, viewport.GetSize());
+}
+
+void PSPGraphicsDriver::ResetAllBatches()
+{
+    _spriteBatches.clear();
+    _spriteList.clear();
+}
+
+void PSPGraphicsDriver::ClearDrawBackups()
+{
+    _backupBatchDescs.clear();
+    _backupBatchRange.clear();
+    _backupBatches.clear();
+    _backupSpriteList.clear();
+}
+
+void PSPGraphicsDriver::BackupDrawLists()
+{
+    _backupBatchDescs = _spriteBatchDesc;
+    _backupBatchRange = _spriteBatchRange;
+    _backupBatches = _spriteBatches;
+    _backupSpriteList = _spriteList;
+}
+
+void PSPGraphicsDriver::RestoreDrawLists()
+{
+    _spriteBatchDesc = _backupBatchDescs;
+    _spriteBatchRange = _backupBatchRange;
+    _spriteBatches = _backupBatches;
+    _spriteList = _backupSpriteList;
+    _actSpriteBatch = UINT32_MAX;
+}
+
+void PSPGraphicsDriver::FilterSpriteBatches(uint32_t skip_filter)
+{
+    if (skip_filter == 0)
+        return;
+    for (size_t i = 0; i < _spriteBatchDesc.size(); ++i)
+    {
+        if (_spriteBatchDesc[i].FilterFlags & skip_filter)
+        {
+            const auto range = _spriteBatchRange[i];
+            for (size_t spr = range.first; spr < range.second; ++spr)
+                _spriteList[spr].skip = true;
+        }
+    }
+}
+
+void PSPGraphicsDriver::RedrawLastFrame(uint32_t skip_filter)
+{
+    RestoreDrawLists();
+    FilterSpriteBatches(skip_filter);
+}
+
+void PSPGraphicsDriver::DrawSprite(int x, int y, IDriverDependantBitmap* ddb)
+{
+    assert(_actSpriteBatch != UINT32_MAX);
+    if (ddb && ddb->IsValid())
+        _spriteList.push_back(PSPDrawListEntry((PSPBitmap*)ddb, _actSpriteBatch, x, y));
+}
+
+void PSPGraphicsDriver::AddRenderEvent(int evt, int param)
+{
+    assert(_actSpriteBatch != UINT32_MAX);
+    _spriteList.push_back(PSPDrawListEntry(nullptr, _actSpriteBatch, evt, param));
+}
+
+void PSPGraphicsDriver::SetScreenFade(int red, int green, int blue)
+{
+    assert(_actSpriteBatch != UINT32_MAX);
+    PSPBitmap *ddb = static_cast<PSPBitmap*>(MakeFx(red, green, blue));
+    ddb->SetStretch(_spriteBatches[_actSpriteBatch].Viewport.GetWidth(),
+        _spriteBatches[_actSpriteBatch].Viewport.GetHeight(), false);
+    ddb->SetAlpha(255);
+    _spriteList.push_back(PSPDrawListEntry(ddb, _actSpriteBatch, 0, 0));
+}
+
+void PSPGraphicsDriver::SetScreenTint(int red, int green, int blue)
+{
+    assert(_actSpriteBatch != UINT32_MAX);
+    if (red == 0 && green == 0 && blue == 0) return;
+    PSPBitmap *ddb = static_cast<PSPBitmap*>(MakeFx(red, green, blue));
+    ddb->SetStretch(_spriteBatches[_actSpriteBatch].Viewport.GetWidth(),
+        _spriteBatches[_actSpriteBatch].Viewport.GetHeight(), false);
+    ddb->SetAlpha(128);
+    _spriteList.push_back(PSPDrawListEntry(ddb, _actSpriteBatch, 0, 0));
+}
+
+void PSPGraphicsDriver::GetCopyOfScreenIntoDDB(IDriverDependantBitmap *target, uint32_t batch_skip_filter)
+{
+    RedrawLastFrame(batch_skip_filter);
+    Render(target);
+}
+
+bool PSPGraphicsDriver::GetCopyOfScreenIntoBitmap(Bitmap *destination,
+    const Rect *src_rect, bool at_native_res,
+    GraphicResolution *want_fmt, uint32_t batch_skip_filter)
+{
+    const bool native_rt = _doRenderToTexture && _nativeSurface;
+    if (native_rt)
+        at_native_res = true;
+    Rect copy_from = src_rect ? *src_rect : _srcRect;
+    if (!at_native_res)
+        copy_from = _scaling.ScaleRange(copy_from);
+    if (destination->GetColorDepth() != 16 || destination->GetSize() != copy_from.GetSize())
+    {
+        if (want_fmt)
+            *want_fmt = GraphicResolution(copy_from.GetWidth(), copy_from.GetHeight(), 16);
+        return false;
+    }
+    uint32_t fbp;
+    int stride;
+    if (at_native_res && native_rt)
+    {
+        // re-render the last frame into the native surface (fills it even if filtered)
+        RedrawLastFrame(batch_skip_filter);
+        BeginList();
+        UpdateClut();
+        RenderToSurface(&_nativeBackbuffer, true);
+        EndList();
+        PSPTextureTile &t = _nativeSurface->GetTexture()->_tiles[0];
+        fbp = t.vramOff;
+        stride = t.stride;
+    }
+    else
+    {
+        if (batch_skip_filter != 0)
+        {
+            RedrawLastFrame(batch_skip_filter);
+            RenderImpl(true);
+            fbp = _drawFbp;
+        }
+        else
+            fbp = _dispFbp; // the frame on display
+        stride = FB_STRIDE;
+        if (at_native_res)
+            copy_from = _scaling.ScaleRange(copy_from); // best effort: copy the scaled area
+    }
+    const uint16_t *src = (const uint16_t *)vram_cpu(fbp);
+    const int w = std::min(destination->GetWidth(), copy_from.GetWidth());
+    const int h = std::min(destination->GetHeight(), copy_from.GetHeight());
+    for (int y = 0; y < h; ++y)
+    {
+        const uint16_t *s = src + (copy_from.Top + y) * stride + copy_from.Left;
+        uint16_t *d = (uint16_t *)destination->GetScanLineForWriting(y);
+        for (int x = 0; x < w; ++x)
+        {
+            const uint16_t p = s[x];
+            d[x] = (uint16_t)(((p & 0x1F) << 11) | (p & 0x7E0) | (p >> 11));
+        }
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Factory
+// ---------------------------------------------------------------------------
+PSPGraphicsFactory *PSPGraphicsFactory::_factory = nullptr;
+
+PSPGraphicsFactory::~PSPGraphicsFactory()
+{
+    _factory = nullptr;
+}
+
+size_t PSPGraphicsFactory::GetFilterCount() const
+{
+    return 2;
+}
+
+const GfxFilterInfo *PSPGraphicsFactory::GetFilterInfo(size_t index) const
+{
+    switch (index)
+    {
+    case 0: return &PSPGfxFilter::FilterInfo;
+    case 1: return &PSPLinearGfxFilter::FilterInfo;
+    default: return nullptr;
+    }
+}
+
+String PSPGraphicsFactory::GetDefaultFilterID() const
+{
+    return PSPGfxFilter::FilterInfo.Id;
+}
+
+/* static */ PSPGraphicsFactory *PSPGraphicsFactory::GetFactory()
+{
+    if (!_factory)
+        _factory = new PSPGraphicsFactory();
+    return _factory;
+}
+
+PSPGraphicsDriver *PSPGraphicsFactory::EnsureDriverCreated()
+{
+    if (!_driver)
+        _driver = new PSPGraphicsDriver();
+    return _driver;
+}
+
+PSPGfxFilter *PSPGraphicsFactory::CreateFilter(const String &id)
+{
+    if (PSPGfxFilter::FilterInfo.Id.CompareNoCase(id) == 0)
+        return new PSPGfxFilter();
+    if (PSPLinearGfxFilter::FilterInfo.Id.CompareNoCase(id) == 0)
+        return new PSPLinearGfxFilter();
+    return nullptr;
+}
+
+} // namespace PSPGE
+} // namespace Engine
+} // namespace AGS
+
+#endif // AGS_PLATFORM_OS_PSP

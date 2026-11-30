@@ -562,6 +562,8 @@ if (PSP)
         platform/psp/psp_system.cpp
         platform/psp/psp_system.h
         platform/psp/psp_input.cpp
+        gfx/ali3dpsp.cpp
+        gfx/ali3dpsp.h
     )
     target_link_libraries(engine PUBLIC pspdebug pspgu pspge pspdisplay pspctrl psppower pspaudio psprtc psputility pspvfpu)
 elseif (AGS_OPENGLES2)

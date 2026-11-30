@@ -17,6 +17,7 @@
 #include "util/ini_util.h"
 #include "util/path.h"
 
+namespace AGS { namespace Engine { namespace PSPGE { extern int psp_ge_vram_cache; } } }
 using namespace AGS::Common;
 using namespace AGS::Engine;
 
@@ -47,13 +48,15 @@ struct AGSPSP : AGSPlatformDriver
 // for testing other values.
 void AGSPSP::ReadConfiguration(ConfigTree &cfg)
 {
-    CfgWriteString(cfg, "graphics", "driver", "Software");
+    CfgWriteString(cfg, "graphics", "driver", "PSPGE");
     CfgWriteInt(cfg, "graphics", "windowed", 0);
     CfgWriteString(cfg, "graphics", "fullscreen", "desktop");
     CfgWriteString(cfg, "graphics", "game_scale_fs", "proportional");
     CfgWriteInt(cfg, "graphics", "vsync", 0);
-    CfgWriteInt(cfg, "graphics", "sprite_cache_size", 6 * 1024);   // KB
-    CfgWriteInt(cfg, "graphics", "texture_cache_size", 4 * 1024);  // KB
+    CfgWriteInt(cfg, "graphics", "sprite_cache_size", 4 * 1024);   // KB
+    CfgWriteInt(cfg, "graphics", "texture_cache_size", 8 * 1024);  // KB (16-bit textures in RAM)
+    CfgWriteString(cfg, "graphics", "filter", "StdScale");
+    CfgWriteInt(cfg, "graphics", "render_at_screenres", 0);
     CfgWriteInt(cfg, "sound", "cache_size", 2 * 1024);             // KB
     CfgWriteInt(cfg, "sound", "stream_threshold", 256);            // KB
     CfgWriteInt(cfg, "misc", "clear_cache_on_room_change", 1);
@@ -64,6 +67,7 @@ void AGSPSP::ReadConfiguration(ConfigTree &cfg)
         for (const auto &sec : over)
             for (const auto &item : sec.second)
                 CfgWriteString(cfg, sec.first, item.first, item.second);
+    AGS::Engine::PSPGE::psp_ge_vram_cache = CfgReadInt(cfg, "graphics", "psp_vram_cache", 1);
 }
 
 void AGSPSP::DisplayAlert(const char *text, ...)

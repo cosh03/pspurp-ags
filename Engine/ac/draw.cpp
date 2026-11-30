@@ -2614,8 +2614,10 @@ void draw_gui_and_overlays()
     // Draw gui controls on separate textures if:
     // - it is a 3D renderer (software one may require adjustments -- needs testing)
     // - not legacy alpha blending (may we implement specific texture blend?)
+    // PSP: no, GUIs are composed in software (one texture each): render targets would
+    // need 2 MB VRAM shared with the frame buffers.
     const bool draw_controls_as_textures =
-           !drawstate.SoftwareRender &&
+           !drawstate.SoftwareRender && !AGS_PLATFORM_OS_PSP &&
            (game.options[OPT_NEWGUIALPHA] == kGuiAlphaRender_Proper);
 
     if(pl_any_want_hook(kPluginEvt_PreGUIDraw))
