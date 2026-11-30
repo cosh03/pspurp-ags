@@ -12,6 +12,14 @@
 //
 //=============================================================================
 #include <cstdio>
+#include "platform/platform.h"
+#if AGS_PLATFORM_OS_PSP
+// lastrun.log milestones: set by the engine (Engine/platform/psp; this library links before it)
+void (*psp_common_milestone)(const char *name) = nullptr;
+#define GF_MILESTONE(name) do { if (psp_common_milestone) psp_common_milestone(name); } while (0)
+#else
+#define GF_MILESTONE(name) ((void)0)
+#endif
 #include "ac/audiocliptype.h"
 #include "ac/dialogtopic.h"
 #include "ac/gamesetupstruct.h"
@@ -878,6 +886,7 @@ HError GameDataExtReader::ReadBlock(Stream *in, int /*block_id*/, const String &
 {
     HError err;
     read_next = true;
+    GF_MILESTONE(String::FromFormat("gf_ext_%s", ext_id.GetCStr()).GetCStr());
     // Add extensions here checking ext_id, which is an up to 16-chars name, for example:
     // if (ext_id.CompareNoCase("GUI_NEWPROPS") == 0)
     // {
@@ -1101,6 +1110,7 @@ HGameFileError ReadGameData(LoadedGameEntities &ents, std::unique_ptr<Stream> &&
     GameSetupStruct::SerializeInfo sinfo;
     game.GameSetupStructBase::ReadFromFile(in, data_ver, sinfo);
     game.read_savegame_info(in, data_ver); // here we also read GUID in v3.* games
+    GF_MILESTONE("gf_header");
 
     Debug::Printf(kDbgMsg_Info, "Game title: '%s'", game.gamename.GetCStr());
     Debug::Printf(kDbgMsg_Info, "Game uid (old format): `%d`", game.uniqueid);
@@ -1110,16 +1120,19 @@ HGameFileError ReadGameData(LoadedGameEntities &ents, std::unique_ptr<Stream> &&
         return new MainGameFileError(kMGFErr_InvalidNativeResolution);
 
     game.read_font_infos(in, data_ver);
+    GF_MILESTONE("gf_fonts");
     HGameFileError err = ReadSpriteFlags(ents, in, data_ver);
     if (!err)
         return err;
     game.ReadInvInfo(in, data_ver);
+    GF_MILESTONE("gf_sprflags_inv");
     err = game.read_cursors(in);
     if (!err)
         return err;
     HError inter_err = game.read_interaction_scripts(in, data_ver);
     if (!inter_err)
         return new MainGameFileError(kMGFErr_GameEntityFailed, inter_err);
+    GF_MILESTONE("gf_cursors_interactions");
     if (sinfo.HasWordsDict)
         game.read_words_dictionary(in);
 
@@ -1144,8 +1157,10 @@ HGameFileError ReadGameData(LoadedGameEntities &ents, std::unique_ptr<Stream> &&
         }
         ents.ScriptModuleNames.resize(ents.ScriptModules.size());
     }
+    GF_MILESTONE("gf_scripts");
 
     ReadViews(game, ents.Views, in, data_ver);
+    GF_MILESTONE("gf_views");
 
     if (data_ver <= kGameVersion_251)
     {
@@ -1155,16 +1170,20 @@ HGameFileError ReadGameData(LoadedGameEntities &ents, std::unique_ptr<Stream> &&
     }
 
     game.read_characters(in, data_ver);
+    GF_MILESTONE("gf_characters");
     game.read_lipsync(in, data_ver);
     game.read_messages(in, sinfo.HasMessages, data_ver);
+    GF_MILESTONE("gf_lipsync_messages");
 
     ReadDialogs(ents.Dialogs, ents.OldDialogScripts, ents.OldDialogSources, ents.OldSpeechLines,
                 in, data_ver, game.numdialog);
+    GF_MILESTONE("gf_dialogs");
     GUIRefCollection guictrl_refs(ents.GuiControls);
     HError err2 = GUI::ReadGUI(ents.Guis, data_ver, ents.LoadedGuiVersion, guictrl_refs, in);
     if (!err2)
         return new MainGameFileError(kMGFErr_GameEntityFailed, err2);
     game.numgui = ents.Guis.size();
+    GF_MILESTONE("gf_guis");
 
     if (data_ver >= kGameVersion_255)
     {
@@ -1180,6 +1199,7 @@ HGameFileError ReadGameData(LoadedGameEntities &ents, std::unique_ptr<Stream> &&
     if (!err)
         return err;
     game.read_room_names(in, data_ver);
+    GF_MILESTONE("gf_props_audio_rooms");
 
     if (data_ver < kGameVersion_360 || s_in->EOS())
         return HGameFileError::None();
@@ -1197,11 +1217,14 @@ HGameFileError UpdateGameData(LoadedGameEntities &ents, GameDataVersion data_ver
     GameSetupStruct &game = ents.Game;
     ApplySpriteData(game, ents, data_ver);
     UpgradeGame(game, data_ver);
+    GF_MILESTONE("gu_game");
     UpgradeDialogs(game, ents, data_ver);
+    GF_MILESTONE("gu_dialogs");
     UpgradeFonts(game, data_ver);
     UpgradeAudio(game, ents, data_ver);
     UpgradeCharacters(game, data_ver);
     UpgradeGUI(game, ents, data_ver);
+    GF_MILESTONE("gu_fonts_audio_chars_gui");
     UpgradeMouseCursors(game, data_ver);
     SetDefaultGlobalMessages(game);
     FixupSaveDirectory(game);

@@ -194,6 +194,73 @@ static int exit_callback(int, int, void *)
     if (home_sema >= 0) sceKernelSignalSema(home_sema, 1);
     return 0;
 }
+// CPU exceptions (bad address, unaligned access, ...): exception.prx (kernel module next to the EBOOT, from
+// PSP/exception) registers a default exception handler that saves the registers and returns into
+// psp_crash_handler in the faulting thread. It writes the cause, EPC, BadVAddr, ra, sp and the code addresses
+// found on the stack (a rough backtrace; resolve with psp-addr2line on ags-syms.elf) into lastrun.log, then
+// leaves. Without the module (PPSSPP, missing file) nothing changes.
+extern "C" { extern int _ftext; extern int _etext; }
+static PspDebugRegBlock crash_regs;
+static void psp_crash_handler(PspDebugRegBlock *r)
+{
+    static const char *const names[] = { "interrupt", "tlb_mod", "tlb_load", "tlb_store", "address_load",
+        "address_store", "bus_error_instr", "bus_error_data", "syscall", "break", "reserved_instr",
+        "cop_unusable", "overflow" };
+    const unsigned code = (r->cause >> 2) & 31;
+    const unsigned text0 = (unsigned)&_ftext, text1 = (unsigned)&_etext;
+    auto rel = [&](unsigned a) { return (a >= text0 && a < text1) ? a - text0 : 0xFFFFFFFFu; };
+    lr_printf("crash", "%s epc=%08x (text+%x) badvaddr=%08x ra=%08x (text+%x) sp=%08x cause=%08x thread=%x",
+        code < sizeof names / sizeof names[0] ? names[code] : "other", (unsigned)r->epc, rel(r->epc),
+        (unsigned)r->badvaddr, (unsigned)r->r[31], rel(r->r[31]), (unsigned)r->r[29], (unsigned)r->cause,
+        (unsigned)sceKernelGetThreadId());
+    lr_printf("crash_regs", "a0=%08x a1=%08x a2=%08x a3=%08x v0=%08x v1=%08x s0=%08x s1=%08x s2=%08x s3=%08x",
+        (unsigned)r->r[4], (unsigned)r->r[5], (unsigned)r->r[6], (unsigned)r->r[7], (unsigned)r->r[2],
+        (unsigned)r->r[3], (unsigned)r->r[16], (unsigned)r->r[17], (unsigned)r->r[18], (unsigned)r->r[19]);
+    // code addresses on the stack (return addresses of the callers, plus some stale ones)
+    char bt[600];
+    int n = 0, found = 0;
+    const unsigned sp = (unsigned)r->r[29];
+    if ((sp & 3) == 0 && sp >= 0x08800000u && sp < 0x0A000000u)
+    {
+        const unsigned *stk = (const unsigned *)sp;
+        for (int i = 0; i < 1024 && found < 40 && (sp + i * 4) < 0x0A000000u && n < (int)sizeof bt - 12; ++i)
+        {
+            const unsigned a = stk[i];
+            if (a >= text0 + 8 && a < text1 && (a & 3) == 0)
+            {
+                n += snprintf(bt + n, sizeof bt - n, " %x", a - text0);
+                found++;
+            }
+        }
+    }
+    bt[n] = 0;
+    lr_printf("crash_stack", "text+:%s", bt);
+    psp_leave("crash");
+}
+
+static void psp_install_crash_handler(void)
+{
+    char path[320];
+    snprintf(path, sizeof path, "%s/exception.prx", own_dir);
+    SceIoStat st;
+    if (sceIoGetstat(path, &st) < 0) return;
+    SceKernelLMOption opt;
+    memset(&opt, 0, sizeof opt);
+    opt.size = sizeof opt;
+    opt.mpidtext = PSP_MEMORY_PARTITION_KERNEL;
+    opt.mpiddata = PSP_MEMORY_PARTITION_KERNEL;
+    opt.access = 1;
+    SceUID mod = sceKernelLoadModule(path, 0, &opt);
+    int res = -1, status = 0;
+    if (mod >= 0)
+    {
+        int args[2] = { (int)psp_crash_handler, (int)&crash_regs };
+        res = sceKernelStartModule(mod, sizeof args, args, &status, NULL);
+    }
+    lr_printf("crash_handler", "%s (load=%08x start=%08x status=%08x)", mod >= 0 && res >= 0 && status >= 0 ? "on" : "off",
+        (unsigned)mod, (unsigned)res, (unsigned)status);
+}
+
 static int home_watchdog(SceSize, void *)
 {
     sceKernelWaitSema(home_sema, 1, NULL);
@@ -392,6 +459,11 @@ void psp_system_init(int *argc, char ***argv)
     const char *gname = strrchr(game_dir, '/');
     lr_start(lp, "ags", AGS_PSP_VERSION, gname ? gname + 1 : game_dir, game_dir, return_path);
     lr_printf("mem", "heap_kb=%u big_region_kb=%u", lr_heap_kb_value(), big_kb);
+    psp_install_crash_handler();
+    {
+        extern void (*psp_common_milestone)(const char *name);
+        psp_common_milestone = psp_milestone;
+    }
     psp_prepare_saves_dir();
 
     snprintf(lp, sizeof lp, "%s/debuglog", game_dir);

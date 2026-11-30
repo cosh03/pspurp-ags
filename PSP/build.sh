@@ -22,4 +22,6 @@ nice -n 10 cmake --build $B --target ags -j${JOBS:-10} "$@" 2>&1 | grep -E "erro
 test -f $B/EBOOT.PBP || { echo "BUILD FAILED"; exit 1; }
 rm -rf $B/.chk && mkdir $B/.chk && (cd $B/.chk && unpack-pbp ../EBOOT.PBP >/dev/null)
 python3 PSP/check-imports.py $B/.chk/DATA.PSP psp-objdump | tail -3
+# crash logger kernel module, shipped next to the EBOOT (see psp_install_crash_handler)
+make -s -C PSP/exception/prx >/dev/null && cp PSP/exception/prx/exception.prx $B/exception.prx
 ls -l $B/EBOOT.PBP; psp-size $B/ags | tail -1
