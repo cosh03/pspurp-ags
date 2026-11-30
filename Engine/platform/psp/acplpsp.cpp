@@ -69,9 +69,11 @@ void AGSPSP::ReadConfiguration(ConfigTree &cfg)
             for (const auto &item : sec.second)
                 CfgWriteString(cfg, sec.first, item.first, item.second);
     AGS::Engine::PSPGE::psp_ge_vram_cache = CfgReadInt(cfg, "graphics", "psp_vram_cache", 1);
-    // Ogg Vorbis decoder: SDL_sound's stb_vorbis (float, default: ~20% cheaper than Tremor in PPSSPP) or Tremor
-    // (integer) with [sound] vorbis=tremor, for A/B tests on hardware
-    psp_vorbis_use_stb = CfgReadString(cfg, "sound", "vorbis").CompareNoCase("tremor") != 0;
+    // Ogg Vorbis decoder: Tremor (integer, default) or SDL_sound's stb_vorbis (float) with [sound] vorbis=stb.
+    // stb_vorbis decodes ~20% cheaper, but opening a stream costs it ~125 ms (setup in double math, soft-float on
+    // the PSP) against ~5 ms for Tremor (PPSSPP), and AGS opens every clip on the main thread: each footstep
+    // sound linked to a walk frame was a dropped frame.
+    psp_vorbis_use_stb = CfgReadString(cfg, "sound", "vorbis").CompareNoCase("stb") == 0;
     lr_printf("audio", "vorbis=%s", psp_vorbis_use_stb ? "stb_vorbis" : "tremor");
 }
 

@@ -334,8 +334,8 @@ void psp_system_init(int *argc, char ***argv)
     pspSdkDisableFPUExceptions();
     lr_measure_heap_kb();
     main_thread_id = sceKernelGetThreadId();
-    // big blocks (sprites, textures, big vectors) get their own region: half the heap, at most 24 MB
-    const unsigned big_kb = psp_bigalloc_init(std::min(lr_heap_kb_value() / 2u, 24u * 1024u));
+    // big blocks (sprites, textures, big vectors) get their own region: 60% of the heap, at most 26 MB
+    const unsigned big_kb = psp_bigalloc_init(std::min(lr_heap_kb_value() * 3u / 5u, 26u * 1024u));
     std::set_terminate(terminate_handler);
     int ac = *argc;
     char **av = *argv;
@@ -410,11 +410,40 @@ unsigned psp_heap_largest_kb(void)
 static unsigned frames, worst_us, last_tick;
 static SceUInt64 stat_t0;
 static inline unsigned per_frame_tenths_ms(unsigned us, unsigned n) { return n ? (unsigned)((us + n * 50u) / (n * 100u)) : 0; }
+// hitch causes: for each frame over 33 ms, the biggest of these shares of the frame (else "other")
+enum { HC_SPR, HC_AUDIO, HC_SNDOPEN, HC_SCRIPT, HC_ROOM, HC_STATE, HC_SCENE, HC_UPLOAD, HC_GE, HC_VSYNC, HC_OTHER, HC_N };
+static const int hc_bucket[] = { PSP_PROF_SPRLOAD, PSP_PROF_AUDIO, PSP_PROF_SNDOPEN, PSP_PROF_SCRIPT, PSP_PROF_ROOM, PSP_PROF_STATE,
+    PSP_PROF_RENDER, PSP_PROF_UPLOAD, PSP_PROF_GE, PSP_PROF_VSYNC };
+static unsigned hc_prev[HC_N - 1], hc_count[HC_N], hc_total;
+static void hitch_sample(unsigned dt)
+{
+    unsigned d[HC_N - 1];
+    for (int i = 0; i < HC_N - 1; i++) {
+        const unsigned v = psp_prof_us[hc_bucket[i]];
+        d[i] = v >= hc_prev[i] ? v - hc_prev[i] : v;
+        hc_prev[i] = v;
+    }
+    if (dt <= 33000u) return;
+    // exclusive parts: room loads run inside script events; sprite loads, upload, GE and vsync inside rendering
+    d[HC_SCRIPT] = d[HC_SCRIPT] > d[HC_ROOM] ? d[HC_SCRIPT] - d[HC_ROOM] : 0;
+    // clip opens happen inside script or state updates (frame-linked sounds)
+    d[HC_STATE] = d[HC_STATE] > d[HC_SNDOPEN] ? d[HC_STATE] - d[HC_SNDOPEN] : 0;
+    d[HC_SCRIPT] = d[HC_SCRIPT] > d[HC_SNDOPEN] ? d[HC_SCRIPT] - d[HC_SNDOPEN] : 0;
+    const unsigned in_render = d[HC_UPLOAD] + d[HC_GE] + d[HC_VSYNC] + d[HC_SPR];
+    d[HC_SCENE] = d[HC_SCENE] > in_render ? d[HC_SCENE] - in_render : 0;
+    int best = HC_OTHER;
+    unsigned bv = dt / 4; // a cause must take at least a quarter of the frame
+    for (int i = 0; i < HC_N - 1; i++) if (d[i] > bv) { bv = d[i]; best = i; }
+    hc_count[best]++;
+    hc_total++;
+}
+
 void psp_frame_tick(void)
 {
     frames++;
     const unsigned now32 = sceKernelGetSystemTimeLow();
     if (last_tick && now32 - last_tick > worst_us) worst_us = now32 - last_tick;
+    if (last_tick) hitch_sample(now32 - last_tick);
     last_tick = now32;
     SceUInt64 now = sceKernelGetSystemTimeWide();
     if (!stat_t0) {
@@ -426,6 +455,13 @@ void psp_frame_tick(void)
         const unsigned wall = (unsigned)(now - stat_t0);
         unsigned us[PSP_PROF_N];
         for (int i = 0; i < PSP_PROF_N; i++) { us[i] = psp_prof_us[i]; psp_prof_us[i] = 0; }
+        for (int i = 0; i < HC_N - 1; i++) hc_prev[i] = 0;
+        char hitch[160];
+        snprintf(hitch, sizeof hitch, "hitches=%u:spr%u/audio%u/sndopen%u/script%u/roomload%u/state%u/scene%u/upload%u/ge%u/vsync%u/other%u",
+            hc_total, hc_count[HC_SPR], hc_count[HC_AUDIO], hc_count[HC_SNDOPEN], hc_count[HC_SCRIPT], hc_count[HC_ROOM], hc_count[HC_STATE],
+            hc_count[HC_SCENE], hc_count[HC_UPLOAD], hc_count[HC_GE], hc_count[HC_VSYNC], hc_count[HC_OTHER]);
+        hc_total = 0;
+        for (int i = 0; i < HC_N; i++) hc_count[i] = 0;
         const unsigned loads = psp_prof_spr_loads, bytes = psp_prof_spr_bytes;
         const unsigned look = psp_prof_spr_lookups, hits = psp_prof_spr_hits;
         psp_prof_spr_loads = psp_prof_spr_bytes = psp_prof_spr_lookups = psp_prof_spr_hits = 0;
@@ -447,13 +483,13 @@ void psp_frame_tick(void)
         psp_bigalloc_stats(&big_used, &big_size, &big_largest, &big_fb);
         char pf[120];
         psp_prefetch_stats(pf, sizeof pf);
-        char b[768];
+        char b[900];
 #define MS(x) per_frame_tenths_ms(x, n) / 10, per_frame_tenths_ms(x, n) % 10
         snprintf(b, sizeof b,
-            "fps=%u.%u worst_ms=%u room=%d ms_roomload=%u.%u ms_script=%u.%u ms_state=%u.%u ms_audiosync=%u.%u ms_update_other=%u.%u ms_scene=%u.%u ms_upload=%u.%u ms_ge=%u.%u ms_gesync=%u.%u "
+            "fps=%u.%u worst_ms=%u %s room=%d ms_sndopen=%u.%u ms_roomload=%u.%u ms_script=%u.%u ms_state=%u.%u ms_audiosync=%u.%u ms_update_other=%u.%u ms_scene=%u.%u ms_upload=%u.%u ms_ge=%u.%u ms_gesync=%u.%u "
             "ms_vsync=%u.%u ms_wait=%u.%u ms_sprload=%u.%u audio_pct=%u mix_pct=%u mix_calls=%u spr_loads=%u spr_kb=%u spr_ms=%u "
             "spr_cache_kb=%u/%u spr_hit_pct=%u heap_free_kb=%u heap_top_kb=%u big_kb=%u/%u big_maxblk_kb=%u big_fallbacks=%u objs=%u/%u %s",
-            tenths_fps / 10, tenths_fps % 10, worst_us / 1000, displayed_room, MS(us[PSP_PROF_ROOM]),
+            tenths_fps / 10, tenths_fps % 10, worst_us / 1000, hitch, displayed_room, MS(us[PSP_PROF_SNDOPEN]), MS(us[PSP_PROF_ROOM]),
             MS(us[PSP_PROF_SCRIPT] > us[PSP_PROF_ROOM] ? us[PSP_PROF_SCRIPT] - us[PSP_PROF_ROOM] : 0), MS(us[PSP_PROF_STATE]),
             MS(us[PSP_PROF_ASYNC]), MS(update), MS(scene), MS(us[PSP_PROF_UPLOAD]),
             MS(us[PSP_PROF_GE]), MS(us[PSP_PROF_GESYNC]), MS(us[PSP_PROF_VSYNC]), MS(us[PSP_PROF_WAIT]),

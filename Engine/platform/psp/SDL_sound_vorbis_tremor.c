@@ -1,16 +1,16 @@
 /*
- * Ogg Vorbis decoder for SDL_sound on the PSP: SDL_sound's stb_vorbis (float, the default) or Tremor
- * (libvorbisidec, integer, signed 16-bit output) with [sound] vorbis=tremor in the game's psp.cfg, so both can be
- * measured on hardware (PPSSPP: Tremor costs ~25% more audio CPU than stb_vorbis for IOAWN4T). Copied over
- * SDL_sound's src/SDL_sound_vorbis.c by CMake/FetchSDL_Sound.cmake for PSP builds only; the original is kept as
- * SDL_sound_vorbis_stb.c.
+ * Ogg Vorbis decoder for SDL_sound on the PSP: Tremor (libvorbisidec, integer, signed 16-bit output, the default)
+ * or SDL_sound's stb_vorbis (float) with [sound] vorbis=stb in the game's psp.cfg. PPSSPP, IOAWN4T: stb decodes
+ * ~20% cheaper, but opening a stream costs it up to ~125 ms against ~5 ms for Tremor, and AGS opens every clip on
+ * the main thread. Copied over SDL_sound's src/SDL_sound_vorbis.c by CMake/FetchSDL_Sound.cmake for PSP builds
+ * only; the original is kept as SDL_sound_vorbis_stb.c.
  */
 #define __SDL_SOUND_INTERNAL__
 #include "SDL_sound_internal.h"
 
 #if SOUND_SUPPORTS_VORBIS
 
-/* SDL_sound's own stb_vorbis decoder (the default), under another name; Tremor with [sound] vorbis=tremor */
+/* SDL_sound's own stb_vorbis decoder under another name, for [sound] vorbis=stb; Tremor is the default */
 #define __Sound_DecoderFunctions_VORBIS __Sound_DecoderFunctions_VORBIS_STB
 #include "SDL_sound_vorbis_stb.c"
 #undef __Sound_DecoderFunctions_VORBIS
@@ -139,7 +139,7 @@ const Sound_DecoderFunctions __Sound_DecoderFunctions_VORBIS =
 {
     {
         extensions_vorbis_t,
-        "Ogg Vorbis audio (stb_vorbis; Tremor with [sound] vorbis=tremor)",
+        "Ogg Vorbis audio (Tremor; stb_vorbis with [sound] vorbis=stb)",
         "PSPURP AGS player",
         "https://xiph.org/vorbis/"
     },

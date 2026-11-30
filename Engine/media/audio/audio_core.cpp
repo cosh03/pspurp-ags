@@ -179,16 +179,32 @@ static int audio_core_slot_init(std::unique_ptr<SDLDecoder> decoder)
 int audio_core_slot_init(std::shared_ptr<std::vector<uint8_t>> &data, const String &extension_hint, bool repeat)
 {
     auto decoder = std::make_unique<SDLDecoder>(data, extension_hint, repeat);
+#if AGS_PLATFORM_OS_PSP
+    const unsigned prof_t = psp_prof_now();
+    const bool opened = decoder->Open();
+    psp_prof_add(PSP_PROF_SNDOPEN, prof_t);
+    if (!opened)
+        return -1;
+#else
     if (!decoder->Open())
         return -1;
+#endif
     return audio_core_slot_init(std::move(decoder));
 }
 
 int audio_core_slot_init(std::unique_ptr<Stream> in, const String &extension_hint, bool repeat)
 {
     auto decoder = std::make_unique<SDLDecoder>(std::move(in), extension_hint, repeat);
+#if AGS_PLATFORM_OS_PSP
+    const unsigned prof_t = psp_prof_now();
+    const bool opened = decoder->Open();
+    psp_prof_add(PSP_PROF_SNDOPEN, prof_t);
+    if (!opened)
+        return -1;
+#else
     if (!decoder->Open())
         return -1;
+#endif
     return audio_core_slot_init(std::move(decoder));
 }
 
@@ -221,6 +237,27 @@ void audio_core_entry_poll()
     // burn off any errors for new loop
     dump_al_errors();
 
+#if AGS_PLATFORM_OS_PSP
+    // at most ~4 ms of decoding per wake-up (the thread runs above the main loop): the slots not reached this
+    // time come first on the next wake-up, 10 ms later
+    static size_t start;
+    const size_t count = g_acore.slots_.size();
+    if (count == 0) return;
+    const unsigned t0 = psp_prof_now();
+    auto it = g_acore.slots_.begin();
+    std::advance(it, start % count);
+    size_t done = 0;
+    for (; done < count; ++done) {
+        try {
+            it->second->Poll();
+        } catch (const std::exception& e) {
+            Debug::Printf(kDbgMsg_Error, "AudioCore poll exception: %s", e.what());
+        }
+        if (++it == g_acore.slots_.end()) it = g_acore.slots_.begin();
+        if (psp_prof_now() - t0 > 4000u) { ++done; break; }
+    }
+    start = (start + done) % count;
+#else
     for (auto &entry : g_acore.slots_) {
         auto &slot = entry.second;
 
@@ -230,6 +267,7 @@ void audio_core_entry_poll()
             Debug::Printf(kDbgMsg_Error, "AudioCore poll exception: %s", e.what());
         }
     }
+#endif
 }
 
 #if !defined(AGS_DISABLE_THREADS)
@@ -253,7 +291,11 @@ static void audio_core_entry()
         audio_core_entry_poll();
 #endif
 
+#if AGS_PLATFORM_OS_PSP
+        g_acore.mixer_cv.wait_for(lk, std::chrono::milliseconds(10));
+#else
         g_acore.mixer_cv.wait_for(lk, std::chrono::milliseconds(50));
+#endif
     }
 }
 #endif

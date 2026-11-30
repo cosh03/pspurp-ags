@@ -643,7 +643,7 @@ HError engine_init_sprites()
         unsigned big_used, big_size, big_largest, big_fb;
         psp_bigalloc_stats(&big_used, &big_size, &big_largest, &big_fb);
         if (big_size > 8u * 1024u)
-            cache_kb = std::min(cache_kb, big_size - 6u * 1024u);
+            cache_kb = std::min(cache_kb, big_size - 5u * 1024u);
         cache_kb = std::max(4u * 1024u, std::min(cache_kb, 24u * 1024u));
         if (usetup.SpriteCacheSize > 0 && (unsigned)usetup.SpriteCacheSize != 4u * 1024u)
             cache_kb = usetup.SpriteCacheSize; // set by the game's psp.cfg
