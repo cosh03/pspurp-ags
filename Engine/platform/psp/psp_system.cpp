@@ -87,6 +87,39 @@ void psp_log(const char *text)
 }
 
 static unsigned reserved_kb; // test builds (psp_reserve_kb), not counted as used
+
+// Switches for hardware A/B tests, read from psp.cfg ("key=value" anywhere in it) before anything starts:
+//   psp_min_stack_kb   (0)    every other thread created gets at least this much stack (0 = as asked)
+//   psp_audio_stack_kb (256)  stack of SDL's audio thread and of pthreads (the audio core thread)
+//   psp_resampler      (1)    our fixed-point resampling of clips that are not 44.1 kHz (0 = SDL's)
+//   psp_audio_late     (1)    start the audio system after the game data is loaded
+//   psp_audio_off      (0)    no audio at all
+static int sw_min_stack_kb = 0, sw_audio_stack_kb = 256;
+extern "C" { int psp_sw_resampler = 1, psp_sw_audio_late = 1, psp_sw_audio_off = 0; }
+static void psp_read_switches(void)
+{
+    char p[320];
+    snprintf(p, sizeof p, "%s/psp.cfg", game_dir);
+    SceUID fd = sceIoOpen(p, PSP_O_RDONLY, 0);
+    if (fd < 0) return;
+    static char buf[4096];
+    const int n = sceIoRead(fd, buf, sizeof buf - 1);
+    sceIoClose(fd);
+    if (n <= 0) return;
+    buf[n] = 0;
+    auto get = [](const char *key, int def) {
+        const char *k = strstr(buf, key);
+        if (!k) return def;
+        k += strlen(key);
+        while (*k == ' ' || *k == '=') k++;
+        return atoi(k);
+    };
+    sw_min_stack_kb = get("psp_min_stack_kb", sw_min_stack_kb);
+    sw_audio_stack_kb = get("psp_audio_stack_kb", sw_audio_stack_kb);
+    psp_sw_resampler = get("psp_resampler", psp_sw_resampler);
+    psp_sw_audio_late = get("psp_audio_late", psp_sw_audio_late);
+    psp_sw_audio_off = get("psp_audio_off", psp_sw_audio_off);
+}
 unsigned psp_heap_used_kb(void)
 {
     // newlib's count holds the whole big-block region; count only what is used in it
@@ -317,10 +350,12 @@ extern "C" SceUID __real_sceKernelCreateThread(const char *name, SceKernelThread
 extern "C" SceUID __wrap_sceKernelCreateThread(const char *name, SceKernelThreadEntry entry, int prio, int stack,
     SceUInt attr, SceKernelThreadOptParam *opt)
 {
-    if (name && stack < 256 * 1024 && (!strncmp(name, "SDLAudio", 8) || !strncmp(name, "pthread", 7)))
-        stack = 256 * 1024;
-    else if (stack < 64 * 1024) // every other thread of ours (callbacks, input, timer, prefetch): at least 64 KB
-        stack = 64 * 1024;
+    if (name && (!strncmp(name, "SDLAudio", 8) || !strncmp(name, "pthread", 7)))
+    {
+        if (stack < sw_audio_stack_kb * 1024) stack = sw_audio_stack_kb * 1024;
+    }
+    else if (stack < sw_min_stack_kb * 1024) // other threads (callbacks, input, timer, prefetch): psp.cfg switch
+        stack = sw_min_stack_kb * 1024;
     return __real_sceKernelCreateThread(name, entry, prio, stack, attr, opt);
 }
 
@@ -523,6 +558,9 @@ void psp_system_init(int *argc, char ***argv)
     lr_start(lp, "ags", AGS_PSP_VERSION, gname ? gname + 1 : game_dir, game_dir, return_path);
     lr_printf("mem", "heap_kb=%u big_region_kb=%u", lr_heap_kb_value(), big_kb);
     psp_install_crash_handler();
+    psp_read_switches();
+    lr_printf("switches", "min_stack_kb=%d audio_stack_kb=%d resampler=%d audio_late=%d audio_off=%d",
+        sw_min_stack_kb, sw_audio_stack_kb, psp_sw_resampler, psp_sw_audio_late, psp_sw_audio_off);
     {
         extern void (*psp_common_milestone)(const char *name);
         psp_common_milestone = psp_milestone;

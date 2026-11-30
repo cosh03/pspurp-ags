@@ -19,6 +19,9 @@
 #include "platform/platform.h"
 #include "platform/psp/psp_milestone.h"
 #if AGS_PLATFORM_OS_PSP
+extern "C" int psp_sw_audio_late, psp_sw_audio_off; // psp.cfg switches (platform/psp/psp_system.cpp)
+#endif
+#if AGS_PLATFORM_OS_PSP
 #include "platform/psp/psp_prefetch.h"
 #include "platform/psp/psp_system.h"
 #include "platform/psp/lastrun.h"
@@ -1388,8 +1391,16 @@ int initialize_engine(const ConfigTree &startup_opts)
     set_our_eip(-198);
 
     PSP_MILESTONE("input");
-    engine_init_audio();
-    PSP_MILESTONE("audio");
+#if AGS_PLATFORM_OS_PSP
+    // audio threads start after the game data is loaded (psp.cfg psp_audio_late=0: before, as upstream);
+    // psp_audio_off=1: no audio
+    if (psp_sw_audio_off) usetup.AudioEnabled = false;
+    if (!psp_sw_audio_late)
+#endif
+    {
+        engine_init_audio();
+        PSP_MILESTONE("audio");
+    }
 
     set_our_eip(-199);
 
@@ -1406,6 +1417,13 @@ int initialize_engine(const ConfigTree &startup_opts)
     if (res != 0)
         return res;
     PSP_MILESTONE("game_data");
+#if AGS_PLATFORM_OS_PSP
+    if (psp_sw_audio_late)
+    {
+        engine_init_audio();
+        PSP_MILESTONE("audio");
+    }
+#endif
 
     set_our_eip(-189);
 

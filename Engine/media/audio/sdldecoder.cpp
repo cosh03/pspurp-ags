@@ -14,6 +14,11 @@
 #include "media/audio/sdldecoder.h"
 #include "platform/platform.h"
 #include "util/sdl2_util.h"
+#if AGS_PLATFORM_OS_PSP
+extern "C" int psp_sw_resampler; // psp.cfg switch (platform/psp/psp_system.cpp)
+#elif defined(AGS_TEST_RESAMPLER) // host test builds: run the PSP resampler (sanitizer runs)
+static int psp_sw_resampler = 1;
+#endif
 
 namespace AGS
 {
@@ -94,7 +99,7 @@ bool SDLDecoder::Open(float pos_ms)
     }
 
     SoundSampleUniquePtr sample{};
-#if AGS_PLATFORM_OS_PSP
+#if AGS_PLATFORM_OS_PSP || defined(AGS_TEST_RESAMPLER)
     // 16-bit samples (24-bit WAVs etc. converted by SDL_sound), own channel count and rate
     Sound_AudioInfo want_info;
     want_info.format = AUDIO_S16SYS; want_info.channels = 0; want_info.rate = 0;
@@ -120,8 +125,8 @@ bool SDLDecoder::Open(float pos_ms)
     }
 
     _sample = std::move(sample);
-#if AGS_PLATFORM_OS_PSP
-    _rsActive = _sample->desired.format == AUDIO_S16SYS && (_sample->desired.channels == 1 || _sample->desired.channels == 2)
+#if AGS_PLATFORM_OS_PSP || defined(AGS_TEST_RESAMPLER)
+    _rsActive = psp_sw_resampler && _sample->desired.format == AUDIO_S16SYS && (_sample->desired.channels == 1 || _sample->desired.channels == 2)
         && _sample->desired.rate > 0 && _sample->desired.rate != (Uint32)PspMixRate;
     _rsStep = _rsActive ? (uint32_t)((((uint64_t)_sample->desired.rate << 16) + PspMixRate / 2) / PspMixRate) : 0;
     _rsPos = 1u << 16; _rsPrev[0] = _rsPrev[1] = 0;
