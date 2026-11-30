@@ -26,6 +26,9 @@
 #include <memory>
 #include "media/audio/audiodefines.h" // PlaybackState etc
 #include "media/audio/sdldecoder.h"
+#include <mutex>
+#include <vector>
+#include "platform/platform.h"
 #include "media/audio/openalsource.h"
 
 namespace AGS
@@ -68,6 +71,18 @@ public:
     void Stop();
     // Seek to the given time position
     void Seek(float pos_ms);
+#if AGS_PLATFORM_OS_PSP
+    // Decoding outside the audio core's global lock (see audio_core_entry_poll): the main thread only waits
+    // for a decode in progress when it touches the decoder itself (seek, stop, restart), never for volume,
+    // panning or position, which it changes every frame.
+    std::mutex &DecoderMutex() { return _decMutex; }
+    bool NeedsDecode() const { return _playState == PlayStatePlaying && !_bufferPending.Data() && !_decoder->EOS(); }
+    unsigned DecodeGen() const { return _decodeGen; }
+    // with DecoderMutex held: decode one buffer into a caller-owned copy
+    bool DecodeInto(std::vector<uint8_t> &out, float &ts);
+    // with the global lock held: take a buffer decoded by DecodeInto (dropped if a seek/stop happened)
+    void SetDecoded(const std::vector<uint8_t> &data, float ts, unsigned gen);
+#endif
 
 private:
     // Opens decoder and sets up playback state
@@ -80,6 +95,11 @@ private:
     PlaybackState _onLoadPlayState = PlayStatePaused;
     float _onLoadPositionMs = 0.0f;
     SoundBufferPtr _bufferPending{};
+#if AGS_PLATFORM_OS_PSP
+    std::mutex _decMutex;
+    unsigned _decodeGen = 0;
+    SoundBuffer _decoded;
+#endif
 };
 
 } // namespace Engine

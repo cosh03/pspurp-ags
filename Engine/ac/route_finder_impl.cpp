@@ -16,6 +16,7 @@
 //
 //=============================================================================
 #include <algorithm>
+#include "platform/platform.h"
 #include "ac/route_finder_impl.h"
 #include "ac/route_finder_jps.inl"
 #include "gfx/bitmap.h"
@@ -37,7 +38,11 @@ JPSRouteFinder::JPSRouteFinder()
 JPSRouteFinder::~JPSRouteFinder()
 {
     delete &nav;
+    delete halfNav;
 }
+
+// masks over this many pixels are searched at half size
+static const int HalfSizeSearchPixels = 400 * 1000;
 
 void JPSRouteFinder::OnSetWalkableArea()
 {
@@ -73,10 +78,49 @@ bool JPSRouteFinder::FindRouteJPS(std::vector<Point> &nav_path, int fromx, int f
     if (!_walkablearea)
         return false;
 
-    SyncNavWalkablearea();
-
     path.clear();
     cpath.clear();
+
+    const int w = _walkablearea->GetWidth(), h = _walkablearea->GetHeight();
+    if (AGS_PLATFORM_OS_PSP && w * h > HalfSizeSearchPixels)
+    {
+        const int w2 = (w + 1) / 2, h2 = (h + 1) / 2;
+        halfMap.resize((size_t)w2 * h2);
+        for (int y = 0; y < h2; y++)
+        {
+            const unsigned char *r0 = _walkablearea->GetScanLine(2 * y);
+            const unsigned char *r1 = _walkablearea->GetScanLine(std::min(2 * y + 1, h - 1));
+            unsigned char *d = &halfMap[(size_t)y * w2];
+            for (int x = 0; x < w2; x++)
+            {
+                const int xb = std::min(2 * x + 1, w - 1);
+                const unsigned char a = r0[2 * x] ? r0[2 * x] : (r0[xb] ? r0[xb] : (r1[2 * x] ? r1[2 * x] : r1[xb]));
+                d[x] = a;
+            }
+        }
+        if (!halfNav)
+            halfNav = new Navigation();
+        halfNav->Resize(w2, h2);
+        for (int y = 0; y < h2; y++)
+            halfNav->SetMapRow(y, &halfMap[(size_t)y * w2]);
+        if (halfNav->NavigateRefined(fromx / 2, fromy / 2, destx / 2, desty / 2, path, cpath) == Navigation::NAV_UNREACHABLE)
+            return false;
+        nav_path.clear();
+        for (size_t i = 0; i < cpath.size(); i++)
+        {
+            int x, y;
+            halfNav->UnpackSquare(cpath[i], x, y);
+            nav_path.emplace_back(std::min(x * 2, w - 1), std::min(y * 2, h - 1));
+        }
+        if (!nav_path.empty())
+        {
+            nav_path.front() = Point(fromx, fromy);
+            nav_path.back() = Point(destx, desty);
+        }
+        return true;
+    }
+
+    SyncNavWalkablearea();
 
     if (nav.NavigateRefined(fromx, fromy, destx, desty, path, cpath) == Navigation::NAV_UNREACHABLE)
         return false;

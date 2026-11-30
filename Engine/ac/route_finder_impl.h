@@ -46,6 +46,10 @@ private:
 
     Navigation &nav; // declare as reference, because we must hide real Navigation decl here
     std::vector<int> path, cpath;
+    // big walkable masks (e.g. 1280x720 at 1:1): the path search runs on a half-size copy of the mask
+    // (a cell is walkable if any of its 2x2 pixels is), 1/4 of the per-pixel search nodes (7.4 MB -> 1.8 MB)
+    Navigation *halfNav = nullptr;
+    std::vector<unsigned char> halfMap;
 };
 
 } // namespace Engine

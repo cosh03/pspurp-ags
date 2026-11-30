@@ -207,7 +207,7 @@ void Navigation::Resize(int width, int height)
 	int size = mapWidth*mapHeight;
 
 	map.resize(mapHeight);
-	mapNodes.resize(size);
+	(void)size; // search nodes are allocated by Navigate when needed (line-of-sight checks need none)
 }
 
 void Navigation::IncFrameId()
@@ -355,6 +355,12 @@ int Navigation::FindJump(int x, int y, int dx, int dy, int ex, int ey)
 
 Navigation::NavResult Navigation::Navigate(int sx, int sy, int ex, int ey, std::vector<int> &opath)
 {
+	if (mapNodes.size() != (size_t)mapWidth * mapHeight)
+	{
+		std::vector<NodeInfo>().swap(mapNodes); // free first: one node per pixel (8 bytes) is big
+		mapNodes.resize((size_t)mapWidth * mapHeight);
+		frameId = 0;
+	}
 	IncFrameId();
 
 	if (!Passable(sx, sy))

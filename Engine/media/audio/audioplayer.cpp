@@ -28,6 +28,10 @@ AudioPlayer::AudioPlayer(int handle, std::unique_ptr<SDLDecoder> decoder)
 
 void AudioPlayer::Init()
 {
+#if AGS_PLATFORM_OS_PSP
+    std::lock_guard<std::mutex> dl(_decMutex);
+    _decodeGen++;
+#endif
     bool success;
     if (_decoder->IsValid()) // if already opened, then just seek to start
         success = _decoder->Seek(_onLoadPositionMs) == _onLoadPositionMs;
@@ -73,7 +77,13 @@ void AudioPlayer::Play()
         _onLoadPlayState = PlayStatePlaying;
         break;
     case PlayStateStopped:
-        _decoder->Seek(0.0f);
+        {
+#if AGS_PLATFORM_OS_PSP
+            std::lock_guard<std::mutex> dl(_decMutex);
+            _decodeGen++;
+#endif
+            _decoder->Seek(0.0f);
+        }
         /* fall-through */
     case PlayStatePaused:
         _playState = PlayStatePlaying;
@@ -112,6 +122,9 @@ void AudioPlayer::Stop()
         _playState = PlayStateStopped;
         _source->Stop();
         _bufferPending = SoundBufferPtr(); // clear
+#if AGS_PLATFORM_OS_PSP
+        _decodeGen++;
+#endif
         break;
     default:
         break;
@@ -132,6 +145,10 @@ void AudioPlayer::Seek(float pos_ms)
         {
             _source->Stop();
             _bufferPending = SoundBufferPtr(); // clear
+#if AGS_PLATFORM_OS_PSP
+            std::lock_guard<std::mutex> dl(_decMutex);
+            _decodeGen++;
+#endif
             float new_pos = _decoder->Seek(pos_ms);
             _source->SetPlaybackPosMs(new_pos);
         }
@@ -140,6 +157,26 @@ void AudioPlayer::Seek(float pos_ms)
         break;
     }
 }
+
+#if AGS_PLATFORM_OS_PSP
+bool AudioPlayer::DecodeInto(std::vector<uint8_t> &out, float &ts)
+{
+    if (_decoder->EOS())
+        return false;
+    SoundBufferPtr buf = _decoder->GetData();
+    ts = buf.GetFrameRecord().Timestamp;
+    out.assign(static_cast<const uint8_t*>(buf.Data()), static_cast<const uint8_t*>(buf.Data()) + buf.Size());
+    return true;
+}
+
+void AudioPlayer::SetDecoded(const std::vector<uint8_t> &data, float ts, unsigned gen)
+{
+    if (gen != _decodeGen || _bufferPending.Data() || _playState != PlayStatePlaying || data.empty())
+        return;
+    _decoded.AssignData(data.data(), data.size(), ts);
+    _bufferPending = _decoded;
+}
+#endif
 
 } // namespace Engine
 } // namespace AGS

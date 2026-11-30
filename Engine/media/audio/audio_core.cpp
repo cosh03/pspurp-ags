@@ -204,12 +204,8 @@ static uint64_t pcm_key(const std::vector<uint8_t> &d)
 static std::shared_ptr<std::vector<uint8_t>> pcm_make_wav(const std::vector<uint8_t> &data, const String &ext)
 {
     Sound_AudioInfo want;
-    want.format = AUDIO_S16LSB; want.channels = 0; want.rate = 0; // keep channels and rate
-    Sound_Sample *s = Sound_NewSampleFromMem(data.data(), (Uint32)data.size(), ext.GetCStr(), nullptr, 64 * 1024);
-    if (!s) return nullptr;
-    want.channels = s->actual.channels; want.rate = s->actual.rate;
-    Sound_FreeSample(s);
-    s = Sound_NewSampleFromMem(data.data(), (Uint32)data.size(), ext.GetCStr(), &want, 64 * 1024);
+    want.format = AUDIO_S16LSB; want.channels = 0; want.rate = 0; // 0 = keep the clip's channels and rate
+    Sound_Sample *s = Sound_NewSampleFromMem(data.data(), (Uint32)data.size(), ext.GetCStr(), &want, 64 * 1024);
     if (!s) return nullptr;
     const Uint32 n = Sound_DecodeAll(s);
     std::shared_ptr<std::vector<uint8_t>> wav;
@@ -312,6 +308,10 @@ void audio_core_slot_stop(int slot_handle)
     auto it = g_acore.slots_.find(slot_handle);
     if (it == g_acore.slots_.end())
         return;
+#if AGS_PLATFORM_OS_PSP
+    // the decoder thread may be decoding for this player outside the global lock: wait for it
+    std::lock_guard<std::mutex> dl(it->second->DecoderMutex());
+#endif
     it->second->Stop();
     g_acore.slots_.erase(slot_handle);
     g_acore.mixer_cv.notify_all();
@@ -320,6 +320,32 @@ void audio_core_slot_stop(int slot_handle)
 // -------------------------------------------------------------------------------------------------
 // AUDIO PROCESSING
 // -------------------------------------------------------------------------------------------------
+
+#if AGS_PLATFORM_OS_PSP
+// Decode the next buffer of every playing slot with the global lock released (stb_vorbis: tens of ms per
+// 64 KB on the PSP), so the main thread's per-frame volume / position calls and new sounds never wait for it.
+static void audio_core_decode_unlocked(std::unique_lock<std::mutex> &lk)
+{
+    struct Job { int handle; AudioPlayer *player; unsigned gen; };
+    std::vector<Job> jobs;
+    for (auto &e : g_acore.slots_)
+        if (e.second->NeedsDecode())
+            jobs.push_back({ e.first, e.second.get(), e.second->DecodeGen() });
+    static std::vector<uint8_t> data;
+    for (const auto &j : jobs)
+    {
+        std::unique_lock<std::mutex> dl(j.player->DecoderMutex()); // player alive: global lock still held
+        lk.unlock();
+        float ts = -1.f;
+        const bool ok = j.player->DecodeInto(data, ts);
+        dl.unlock();
+        lk.lock();
+        auto it = g_acore.slots_.find(j.handle);
+        if (ok && it != g_acore.slots_.end() && it->second.get() == j.player)
+            j.player->SetDecoded(data, ts, j.gen);
+    }
+}
+#endif
 
 void audio_core_entry_poll()
 {
@@ -352,6 +378,7 @@ static void audio_core_entry()
 
 #if AGS_PLATFORM_OS_PSP
         const unsigned prof_a = psp_prof_now();
+        audio_core_decode_unlocked(lk);
         audio_core_entry_poll();
         psp_prof_add(PSP_PROF_AUDIO, prof_a);
 #else
