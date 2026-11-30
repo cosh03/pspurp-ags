@@ -268,6 +268,43 @@ ScriptDrawingSurface *Region_GetDrawingSurface()
 
 //=============================================================================
 
+#if AGS_PLATFORM_OS_PSP
+// Big rooms (a 2994x720 room: 2.1 MB per mask, and the walkable mask is copied twice more for the path
+// finder) keep their hotspot, region and walkable masks at half size, through AGS's own mask resolution:
+// every mask lookup goes through room_to_mask_coord / mask_to_room_coord, so room coordinates, positions and
+// (with absolute walk speeds) movement stay as they are. Rooms of games whose walk speeds scale with the mask
+// resolution are left alone. The walk-behind mask is drawn at full size and is not changed.
+static Bitmap *psp_half_mask(Bitmap *m)
+{
+    const int w = (m->GetWidth() + 1) / 2, h = (m->GetHeight() + 1) / 2;
+    Bitmap *r = BitmapHelper::CreateBitmap(w, h, 8);
+    if (!r) return nullptr;
+    for (int y = 0; y < h; ++y)
+    {
+        const uint8_t *s = m->GetScanLine(2 * y);
+        uint8_t *d = r->GetScanLineForWriting(y);
+        for (int x = 0; x < w; ++x) d[x] = s[2 * x];
+    }
+    return r;
+}
+
+void psp_reduce_room_masks()
+{
+    if (!thisroom.WalkAreaMask || thisroom.MaskResolution != 1 || game.options[OPT_WALKSPEEDABSOLUTE] == 0)
+        return;
+    if ((int64_t)thisroom.WalkAreaMask->GetWidth() * thisroom.WalkAreaMask->GetHeight() < 1000 * 1000)
+        return;
+    Bitmap *hs = psp_half_mask(thisroom.HotspotMask.get()), *rg = psp_half_mask(thisroom.RegionMask.get()),
+        *wa = psp_half_mask(thisroom.WalkAreaMask.get());
+    if (!hs || !rg || !wa) { delete hs; delete rg; delete wa; return; }
+    thisroom.HotspotMask.reset(hs);
+    thisroom.RegionMask.reset(rg);
+    thisroom.WalkAreaMask.reset(wa);
+    thisroom.MaskResolution = 2;
+    Debug::Printf(kDbgMsg_Info, "PSP: room masks kept at half size (mask resolution 2)");
+}
+#endif
+
 // Makes sure that room background and walk-behind mask are matching room size
 // in game resolution coordinates; in other words makes graphics appropriate
 // for display in the game.
@@ -667,6 +704,9 @@ void load_new_room(int newnum, CharacterInfo *forchar)
 
     // Make sure the room gfx and masks are matching game's native res
     convert_room_background_to_game_res();
+#if AGS_PLATFORM_OS_PSP
+    psp_reduce_room_masks();
+#endif
 
     // walkable_areas_temp is used by the pathfinder to generate a
     // copy of the walkable areas - allocate it here to save time later

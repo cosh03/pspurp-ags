@@ -271,6 +271,18 @@ static inline uint16_t avg4(int psm, const uint16_t *p)
         (((asum + 2) >> 2) << 12));
 }
 
+// four 5551 texels -> one 4444 texel: colour of the opaque ones, alpha = their share (0, 1/4 .. 4/4)
+static inline uint16_t avg4_5551_to_4444(const uint16_t *p)
+{
+    unsigned r = 0, g = 0, b = 0, n = 0;
+    for (int i = 0; i < 4; i++)
+        if (p[i] & 0x8000) { r += p[i] & 0x1F; g += (p[i] >> 5) & 0x1F; b += (p[i] >> 10) & 0x1F; n++; }
+    if (!n) return 0;
+    static const unsigned alpha4[5] = { 0, 4, 8, 11, 15 };
+    r = (r + n / 2) / n; g = (g + n / 2) / n; b = (b + n / 2) / n; // 5-bit
+    return (uint16_t)((r >> 1) | ((g >> 1) << 4) | ((b >> 1) << 8) | (alpha4[n] << 12));
+}
+
 // 8888 (GE order: R in the low byte): colour weighted by alpha, alpha averaged
 static inline uint32_t avg4_8888(const uint32_t *p)
 {
@@ -708,6 +720,10 @@ Texture *PSPGraphicsDriver::CreateTexture(int width, int height, int color_depth
             // channel; 4444's 16 alpha levels band visibly there
             if (t->psm == GU_PSM_4444 && t->dataW() * t->dataH() >= 64 * 1024)
                 t->psm = GU_PSM_8888;
+            // half-size textures of masked (5551) images become 4444: the share of opaque texels in each
+            // 2x2 block becomes alpha (antialiased edges; screen-door alpha patterns become real alpha)
+            if (t->psm == GU_PSM_5551 && t->reduce > 1)
+                t->psm = GU_PSM_4444;
             t->stride = (t->dataW() + 7) & ~7;
         }
         t->data = tex_alloc(t->memSize());
@@ -773,6 +789,10 @@ void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *
     {
         tile->psm = depth == 16 ? (opaque ? GU_PSM_5650 : GU_PSM_5551) :
             (opaque ? GU_PSM_5650 : (has_alpha ? GU_PSM_4444 : GU_PSM_5551));
+        // masked images in half-size textures: converted as 5551, averaged into 4444 (see CreateTexture)
+        const bool mask_to_4444 = tile->reduce > 1 && tile->psm == GU_PSM_5551;
+        if (mask_to_4444)
+            tile->psm = GU_PSM_4444;
         const int bpp = depth / 8;
         if (tile->reduce == 1)
         {
@@ -789,14 +809,15 @@ void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *
             uint16_t *ra = rows.data(), *rb = rows.data() + cw;
             for (int y = y0 / 2; y < (y1 + 1) / 2; ++y)
             {
-                convert_row(bitmap->GetScanLine(2 * y) + x0 * bpp, ra, cw, depth, opaque, has_alpha);
-                convert_row(bitmap->GetScanLine(std::min(2 * y + 1, h - 1)) + x0 * bpp, rb, cw, depth, opaque, has_alpha);
+                const bool row_alpha = mask_to_4444 ? false : has_alpha; // 5551 rows for mask_to_4444
+                convert_row(bitmap->GetScanLine(2 * y) + x0 * bpp, ra, cw, depth, opaque, row_alpha);
+                convert_row(bitmap->GetScanLine(std::min(2 * y + 1, h - 1)) + x0 * bpp, rb, cw, depth, opaque, row_alpha);
                 uint16_t *dst = (uint16_t *)(tile->data + y * tile->stride * 2) + x0 / 2;
                 for (int x = 0; x < (cw + 1) / 2; ++x)
                 {
                     const int xa = 2 * x, xb = std::min(2 * x + 1, cw - 1);
                     const uint16_t p[4] = { ra[xa], ra[xb], rb[xa], rb[xb] };
-                    dst[x] = avg4(tile->psm, p);
+                    dst[x] = mask_to_4444 ? avg4_5551_to_4444(p) : avg4(tile->psm, p);
                 }
             }
         }
