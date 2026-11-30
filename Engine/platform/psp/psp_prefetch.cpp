@@ -118,8 +118,10 @@ int prefetch_thread(SceSize, void *)
 
 } // namespace
 
+extern "C" int psp_sw_prefetch; // psp.cfg psp_prefetch=0 turns the prefetcher off (psp_system.cpp)
 extern "C" void psp_prefetch_init(const char *path, long long base)
 {
+    if (!psp_sw_prefetch) return;
     snprintf(file_path, sizeof file_path, "%s", path);
     file_base = base;
     if (sema < 0)

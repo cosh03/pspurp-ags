@@ -103,7 +103,7 @@ bool SDLDecoder::Open(float pos_ms)
     // 16-bit samples (24-bit WAVs etc. converted by SDL_sound), own channel count and rate
     Sound_AudioInfo want_info;
     want_info.format = AUDIO_S16SYS; want_info.channels = 0; want_info.rate = 0;
-    Sound_AudioInfo *want = &want_info;
+    Sound_AudioInfo *want = psp_sw_resampler ? &want_info : nullptr; // psp_resampler=0: as before (d61f8a2)
 #else
     Sound_AudioInfo *want = nullptr;
 #endif

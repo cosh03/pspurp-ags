@@ -94,8 +94,11 @@ static unsigned reserved_kb; // test builds (psp_reserve_kb), not counted as use
 //   psp_resampler      (1)    our fixed-point resampling of clips that are not 44.1 kHz (0 = SDL's)
 //   psp_audio_late     (1)    start the audio system after the game data is loaded
 //   psp_audio_off      (0)    no audio at all
+//   psp_log_sync       (0)    1: every lastrun.log line written at once; 0: buffered, written every <= 500 ms
+//   psp_prefetch       (1)    background sprite reads (0: off)
 static int sw_min_stack_kb = 0, sw_audio_stack_kb = 256;
-extern "C" { int psp_sw_resampler = 1, psp_sw_audio_late = 1, psp_sw_audio_off = 0; }
+extern "C" { int psp_sw_resampler = 1, psp_sw_audio_late = 1, psp_sw_audio_off = 0, psp_sw_prefetch = 1; }
+static int sw_log_sync = 0;
 static void psp_read_switches(void)
 {
     char p[320];
@@ -119,6 +122,8 @@ static void psp_read_switches(void)
     psp_sw_resampler = get("psp_resampler", psp_sw_resampler);
     psp_sw_audio_late = get("psp_audio_late", psp_sw_audio_late);
     psp_sw_audio_off = get("psp_audio_off", psp_sw_audio_off);
+    psp_sw_prefetch = get("psp_prefetch", psp_sw_prefetch);
+    sw_log_sync = get("psp_log_sync", sw_log_sync);
 }
 unsigned psp_heap_used_kb(void)
 {
@@ -316,6 +321,7 @@ extern "C" void psp_crash_c(PspDebugRegBlock *r)
     }
     bt[n] = 0;
     lr_printf("crash_stack", "text+:%s", bt);
+    lr_flush();
     psp_leave("crash");
 }
 
@@ -559,8 +565,13 @@ void psp_system_init(int *argc, char ***argv)
     lr_printf("mem", "heap_kb=%u big_region_kb=%u", lr_heap_kb_value(), big_kb);
     psp_install_crash_handler();
     psp_read_switches();
-    lr_printf("switches", "min_stack_kb=%d audio_stack_kb=%d resampler=%d audio_late=%d audio_off=%d",
-        sw_min_stack_kb, sw_audio_stack_kb, psp_sw_resampler, psp_sw_audio_late, psp_sw_audio_off);
+    lr_printf("switches", "min_stack_kb=%d audio_stack_kb=%d resampler=%d audio_late=%d audio_off=%d log_sync=%d "
+        "prefetch=%d", sw_min_stack_kb, sw_audio_stack_kb, psp_sw_resampler, psp_sw_audio_late, psp_sw_audio_off,
+        sw_log_sync, psp_sw_prefetch);
+    lr_printf("power", "battery_pct=%d battery_mv=%d charging=%d external=%d cpu_mhz=%d temp=%d",
+        scePowerGetBatteryLifePercent(), scePowerGetBatteryVolt(), scePowerIsBatteryCharging(),
+        scePowerIsPowerOnline(), scePowerGetCpuClockFrequencyInt(), scePowerGetBatteryTemp());
+    lr_set_sync(sw_log_sync);
     {
         extern void (*psp_common_milestone)(const char *name);
         psp_common_milestone = psp_milestone;
@@ -664,6 +675,7 @@ static void log_mem_breakdown(const char *when)
 
 void psp_frame_tick(void)
 {
+    lr_flush_due();
     frames++;
     {
         static int last_room = -1000;

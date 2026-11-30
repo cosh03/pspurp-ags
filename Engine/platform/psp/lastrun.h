@@ -15,6 +15,9 @@ void lr_start(const char *path, const char *player, const char *version, const c
 void lr_line(const char *key, const char *value);
 /* printf-style record (no %f) */
 void lr_printf(const char *key, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void lr_flush(void);                                 /* pending lines to the card now (lr_set_sync(0)) */
+void lr_flush_due(void);                             /* the same when the last flush is 500 ms old */
+void lr_set_sync(int on);                            /* 0: lines buffered in RAM, written at most every 500 ms */
 void lr_milestone(const char *name);                 /* milestone=<name> t=<s> */
 void lr_stats(const char *pairs);                    /* stats=t=<s> <pairs>; skipped once the file passes 6 KB */
 void lr_exit(const char *reason);                    /* exit=<reason> t=<s>; only the first call writes */

@@ -32,13 +32,44 @@ unsigned lr_tenths(void) {
 	return (unsigned)((sceKernelGetSystemTimeWide() - lr_t0) / 100000ULL);
 }
 
-static void lr_write(const char *s, int n) {
-	if (!lr_on || n <= 0) return;
+static void lr_append_file(const char *s, int n) {
 	SceUID fd = sceIoOpen(lr_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
 	if (fd >= 0) {
 		sceIoLseek32(fd, 0, PSP_SEEK_END);
 		sceIoWrite(fd, s, n);
 		sceIoClose(fd);
+	}
+}
+
+/* lr_set_sync(0): lines collect in RAM and go to the card in one append at most every 500 ms (lr_flush, also at
+ * exit / leave / crash), instead of one open/write/close per line. A hard power-off loses the last <= 500 ms. */
+static int lr_sync = 1;
+static char lr_pend[8192];
+static int lr_pend_len;
+static unsigned long long lr_last_flush;
+void lr_flush(void) {
+	if (lr_pend_len > 0) {
+		lr_append_file(lr_pend, lr_pend_len);
+		lr_pend_len = 0;
+	}
+	lr_last_flush = sceKernelGetSystemTimeWide();
+}
+void lr_flush_due(void) {
+	if (lr_pend_len > 0 && sceKernelGetSystemTimeWide() - lr_last_flush >= 500000ULL) lr_flush();
+}
+void lr_set_sync(int on) {
+	lr_sync = on;
+	if (on) lr_flush();
+}
+
+static void lr_write(const char *s, int n) {
+	if (!lr_on || n <= 0) return;
+	if (lr_sync) lr_append_file(s, n);
+	else {
+		if (lr_pend_len + n > (int)sizeof lr_pend) lr_flush();
+		if (n > (int)sizeof lr_pend) lr_append_file(s, n);
+		else { memcpy(lr_pend + lr_pend_len, s, n); lr_pend_len += n; }
+		lr_flush_due();
 	}
 	lr_size += n;
 }
@@ -66,6 +97,7 @@ void lr_line(const char *key, const char *value) {
 }
 
 static void lr_rotate(void) {
+	lr_flush();
 	/* new file first (lastrun.new), then lastrun.log -> lastrun.1.log, then lastrun.new -> lastrun.log */
 	char p_new[310], p_old[310];
 	snprintf(p_new, sizeof p_new, "%.290s.new", lr_path);
@@ -150,6 +182,7 @@ void lr_exit(const char *reason) {
 	lr_done = 1;
 	unsigned t = lr_tenths();
 	lr_printf("exit", "%s t=%u.%u", reason, t / 10, t % 10);
+	lr_flush();
 }
 
 /* HOME -> "Quit game? Yes", from the exit callback (its own thread): exit=home + leave=xmb in one write from a
@@ -163,6 +196,7 @@ void lr_home_exit_game(void) {
 		int n = snprintf(b, sizeof b, "exit=home t=%u.%u\nleave=xmb\n", t / 10, t % 10);
 		lr_write(b, n);
 	}
+	lr_flush();
 	sceKernelExitGame();
 	for (;;) sceKernelSleepThread();
 }
@@ -170,6 +204,7 @@ void lr_home_exit_game(void) {
 void lr_leave(const char *target) {
 	if (target && *target) lr_printf("leave", "launcher %s", target);
 	else lr_line("leave", "xmb");
+	lr_flush();
 }
 
 /* The libc heap is one partition block (PSP_HEAP_SIZE_KB(-n): all but n KB of the user memory at the first malloc;
