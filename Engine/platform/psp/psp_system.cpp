@@ -34,6 +34,9 @@ PSP_MAIN_THREAD_STACK_SIZE_KB(1024);
 // all user memory but 3 MB (thread stacks: SDL audio, AGS audio, prefetch, callbacks)
 PSP_HEAP_SIZE_KB(-3072);
 
+#if __has_include("platform/psp/psp_version.h")
+#include "platform/psp/psp_version.h"
+#endif
 #ifndef AGS_PSP_VERSION
 #define AGS_PSP_VERSION "dev"
 #endif
@@ -178,8 +181,8 @@ static int home_watchdog(SceSize, void *)
     lr_line("note", "HOME: the main loop did not leave within 3 s");
     psp_leave("home");
 }
-// Sleep/resume: flags only. File handles opened before a sleep are reopened by FileStream (psp_resume_gen).
-volatile unsigned psp_resume_gen;
+// Sleep/resume: flags only (logged by the main loop). The prefetch thread reopens its file if a read fails.
+extern "C" { volatile unsigned psp_resume_gen; }
 static volatile unsigned suspends;
 static int power_callback(int, int flags, void *)
 {

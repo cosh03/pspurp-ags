@@ -205,3 +205,4 @@ Editor/References/**/*.dll
 /Plugins/AGSSpriteFont/msvc/.temp/
 /Plugins/agstouch/msvc/.build/
 /Plugins/agstouch/msvc/.temp/
+/Engine/platform/psp/psp_version.h

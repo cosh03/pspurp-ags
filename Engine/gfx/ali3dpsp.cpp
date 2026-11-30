@@ -35,6 +35,7 @@
 extern "C" {
 #include "platform/psp/lastrun.h"
 }
+#include "platform/psp/psp_system.h"
 
 // Necessary to update textures from 8-bit bitmaps
 extern RGB palette[256];
@@ -128,6 +129,7 @@ struct VramBlock { uint32_t off, size; };
 static std::vector<VramBlock> vram_free_list;
 static std::vector<PSPTextureTile *> vram_cached; // tiles holding a VRAM cache copy (LRU by lastUse)
 static uint32_t vram_frame;
+static int present_vcount = -1; // vblank count when the last frame was handed to the display
 static uint32_t vram_stat_uploads, vram_stat_evicts;
 
 static void vram_reset()
@@ -1037,12 +1039,16 @@ void PSPGraphicsDriver::RenderAndPresent(bool clearDrawListAfterwards)
         sceDisplayWaitVblankStart();
     sceDisplaySetFrameBuf(vram_cpu(_drawFbp) - 0x40000000u, FB_STRIDE, PSP_DISPLAY_PIXEL_FORMAT_565,
         PSP_DISPLAY_SETBUF_NEXTFRAME);
+    present_vcount = sceDisplayGetVcount();
     std::swap(_drawFbp, _dispFbp);
 }
 
 void PSPGraphicsDriver::RenderImpl(bool clearDrawListAfterwards)
 {
-    ge_dump = (_frame == 1500 || _frame == 3000);
+    // the buffer we draw into is still on display until the vblank after the last present
+    if (present_vcount >= 0 && (int)sceDisplayGetVcount() == present_vcount)
+        sceDisplayWaitVblankStart();
+    ge_dump = psp_log_enabled() && (_frame == 1500 || _frame == 3000);
     if (ge_dump)
         Debug::Printf(kDbgMsg_Info, "GEDUMP frame %u native %d src %dx%d dst %d,%d %dx%d list %u", _frame,
             (int)(_doRenderToTexture && _nativeSurface), _srcRect.GetWidth(), _srcRect.GetHeight(),

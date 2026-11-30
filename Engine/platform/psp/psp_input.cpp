@@ -90,9 +90,16 @@ static void jump_target(int dir)
     cur_y = (float)xy[2 * t + 1];
 }
 
+extern "C" volatile unsigned psp_resume_gen;
+
 extern "C" void psp_input_poll(void)
 {
     if (psp_quit_requested()) psp_leave("home");
+    static unsigned seen_resume;
+    if (psp_resume_gen != seen_resume) {
+        seen_resume = psp_resume_gen;
+        lr_printf("note", "resumed from sleep (%u)", seen_resume);
+    }
     SceUInt64 now = sceKernelGetSystemTimeWide();
     if (!inited) {
         sceCtrlSetSamplingCycle(0);
