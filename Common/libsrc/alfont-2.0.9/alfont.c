@@ -44,6 +44,7 @@ struct ALFONT_FONT {
   } face_bbox;            /* glyph's bounding box, in pixels */
   char *data;             /* if loaded from memory, the data chunk */
   int data_size;          /* and its size */
+  struct ALFONT_READER_STREAM *reader; /* if loaded through alfont_load_font_from_reader */
   int ch_spacing;         /* extra spacing */
   int num_fixed_sizes;    /* -1 if scalable, >=0 if fixed */
   struct _ALFONT_CACHED_GLYPH {
@@ -688,6 +689,56 @@ ALFONT_FONT *alfont_load_font(const char *filepathname) {
 }
 
 
+static ALFONT_FONT *_alfont_init_face(ALFONT_FONT *font);
+
+/* Font read through a callback (FreeType reads glyph data on demand): the font file is never held in memory
+ * as a whole (PSP: a 12 MB CJK font cost 12 MB of heap, 24 MB while loading). */
+struct ALFONT_READER_STREAM {
+  FT_StreamRec stream;    /* first member: FreeType passes this pointer back to the read function */
+  unsigned long (*read)(void *user, unsigned long offset, unsigned char *buffer, unsigned long count);
+  void (*close)(void *user);
+  void *user;
+};
+
+static unsigned long _alfont_reader_io(FT_Stream stream, unsigned long offset, unsigned char *buffer, unsigned long count) {
+  struct ALFONT_READER_STREAM *r = (struct ALFONT_READER_STREAM *)stream;
+  if (count == 0)
+    return offset <= stream->size ? 0 : 1; /* a seek: 0 = success */
+  return r->read(r->user, offset, buffer, count);
+}
+
+ALFONT_FONT *alfont_load_font_from_reader(unsigned long size,
+    unsigned long (*read)(void *user, unsigned long offset, unsigned char *buffer, unsigned long count),
+    void (*close)(void *user), void *user) {
+  FT_Open_Args args;
+  ALFONT_FONT *font = malloc(sizeof(ALFONT_FONT));
+  struct ALFONT_READER_STREAM *r = malloc(sizeof(struct ALFONT_READER_STREAM));
+  if (font == NULL || r == NULL) {
+    if (font) free(font);
+    if (r) free(r);
+    if (close) close(user);
+    return NULL;
+  }
+  memset(font, 0, sizeof(ALFONT_FONT));
+  memset(r, 0, sizeof(*r));
+  r->stream.size = size;
+  r->stream.read = _alfont_reader_io;
+  r->read = read;
+  r->close = close;
+  r->user = user;
+  font->reader = r;
+  memset(&args, 0, sizeof(args));
+  args.flags = FT_OPEN_STREAM;
+  args.stream = &r->stream;
+  if (FT_Open_Face(ft_library, &args, 0, &font->face)) {
+    if (close) close(user);
+    free(r);
+    free(font);
+    return NULL;
+  }
+  return _alfont_init_face(font);
+}
+
 ALFONT_FONT *alfont_load_font_from_mem(const char *data, int data_len) {
   int error;
   char *new_data;
@@ -722,6 +773,11 @@ ALFONT_FONT *alfont_load_font_from_mem(const char *data, int data_len) {
     return NULL;
   }
 
+  return _alfont_init_face(font);
+}
+
+/* common part of the loaders, once font->face exists */
+static ALFONT_FONT *_alfont_init_face(ALFONT_FONT *font) {
   /* get if the font contains only fixed sizes */
   if (!(font->face->face_flags & FT_FACE_FLAG_SCALABLE))
     font->num_fixed_sizes = font->face->num_fixed_sizes;
@@ -784,6 +840,12 @@ void alfont_destroy_font(ALFONT_FONT *f) {
 
   /* delete the face */
   FT_Done_Face(f->face);
+
+  if (f->reader) {
+    if (f->reader->close)
+      f->reader->close(f->reader->user);
+    free(f->reader);
+  }
 
   if (f->fixed_sizes)
     free(f->fixed_sizes);

@@ -68,6 +68,10 @@ ALFONT_DLL_DECLSPEC void alfont_exit(void);
 
 ALFONT_DLL_DECLSPEC ALFONT_FONT *alfont_load_font(const char *filepathname);
 ALFONT_DLL_DECLSPEC ALFONT_FONT *alfont_load_font_from_mem(const char *data, int data_len);
+/* font data read on demand through read(user, offset, buffer, count) -> bytes read; close(user) at destroy */
+ALFONT_DLL_DECLSPEC ALFONT_FONT *alfont_load_font_from_reader(unsigned long size,
+    unsigned long (*read)(void *user, unsigned long offset, unsigned char *buffer, unsigned long count),
+    void (*close)(void *user), void *user);
 ALFONT_DLL_DECLSPEC void alfont_destroy_font(ALFONT_FONT *f);
 
 ALFONT_DLL_DECLSPEC int alfont_set_font_size(ALFONT_FONT *f, int h);

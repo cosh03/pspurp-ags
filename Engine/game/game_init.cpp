@@ -37,6 +37,7 @@
 #include "font/agsfontrenderer.h"
 #include "font/fonts.h"
 #include "game/game_init.h"
+#include "platform/psp/psp_milestone.h"
 #include "gfx/bitmap.h"
 #include "gfx/ddb.h"
 #include "gui/guilabel.h"
@@ -515,10 +516,13 @@ HGameInitError InitGameState(const LoadedGameEntities &ents, GameDataVersion dat
         game.numGameChannels = MAX_GAME_CHANNELS;
         game.numCompatGameChannels = MAX_GAME_CHANNELS;
     }
+    PSP_MILESTONE("init_entities");
     HError err = InitAndRegisterGameEntities(game);
     if (!err)
         return new GameInitError(kGameInitErr_EntityInitFail, err);
+    PSP_MILESTONE("fonts");
     LoadFonts(game, data_ver);
+    PSP_MILESTONE("fonts_loaded");
     LoadLipsyncData();
 
     //
@@ -547,6 +551,7 @@ HGameInitError InitGameState(const LoadedGameEntities &ents, GameDataVersion dat
     // 5. Initialize runtime state of certain game objects
     //
     InitGameResolution(game, data_ver);
+    PSP_MILESTONE("gui_runtime");
     prepare_gui_runtime(true /* startup */);
     calculate_reserved_channel_count();
     // Default viewport and camera, draw data, etc, should be created when resolution is set
@@ -565,6 +570,7 @@ HGameInitError InitGameState(const LoadedGameEntities &ents, GameDataVersion dat
     //
     // 7. Start up plugins
     //
+    PSP_MILESTONE("plugins");
     pl_register_plugins(ents.PluginInfos, !usetup.Override.NoPlugins);
     pl_startup_plugins();
 
@@ -580,6 +586,7 @@ HGameInitError InitGameState(const LoadedGameEntities &ents, GameDataVersion dat
     numScriptModules = ents.ScriptModules.size();
     scriptModules = ents.ScriptModules;
     scriptModuleNames = ents.ScriptModuleNames;
+    PSP_MILESTONE("script_modules");
     AllocScriptModules();
     err = create_game_scripts();
     if (!err)

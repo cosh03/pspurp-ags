@@ -93,6 +93,11 @@ unsigned psp_heap_used_kb(void)
     return (unsigned)(mi.uordblks / 1024) - big_size + big_used;
 }
 unsigned psp_heap_total_kb(void) { return lr_heap_kb_value(); }
+void psp_milestone(const char *name)
+{
+    const unsigned t = lr_tenths();
+    lr_printf("milestone", "%s t=%u.%u heap_used_kb=%u", name, t / 10, t % 10, psp_heap_used_kb());
+}
 
 void psp_leave(const char *reason)
 {

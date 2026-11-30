@@ -12,6 +12,7 @@
 //
 //=============================================================================
 #include "util/compress.h"
+#include "platform/platform.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <vector>
@@ -436,6 +437,30 @@ PixelBuffer load_lzw(Stream *in, int dst_bpp, RGB (*pal)[256])
     if (src_stride <= 0 || height <= 0)
         return {};
 
+#if AGS_PLATFORM_OS_PSP
+    // the PSP player runs every game in 16-bit: convert 32-bit backgrounds straight into RGB565 instead of
+    // keeping a second full-size 32-bit copy (1280x720: 3.6 MB on top of the 3.6 MB decompression buffer)
+    if (dst_bpp == 4)
+    {
+        const int width = src_stride / 4;
+        PixelBuffer px16(width, height, kPxFmt_R5G6B5);
+        if (!px16)
+            return {};
+        const uint8_t *src = membuf.data() + 2 * sizeof(int32_t);
+        if ((size_t)src_stride * height + 2 * sizeof(int32_t) > membuf.size())
+            return {};
+        for (int y = 0; y < height; ++y)
+        {
+            const uint8_t *s = src + (size_t)y * src_stride; // little-endian ARGB: B, G, R, A
+            uint16_t *d = reinterpret_cast<uint16_t*>(px16.GetLine(y));
+            for (int x = 0; x < width; ++x, s += 4)
+                d[x] = (uint16_t)(((s[2] >> 3) << 11) | ((s[1] >> 2) << 5) | (s[0] >> 3));
+        }
+        if (in->GetPosition() != end_pos)
+            in->Seek(end_pos, kSeekBegin);
+        return px16;
+    }
+#endif
     PixelBuffer pxbuf(src_stride / dst_bpp, height, ColorDepthToPixelFormat(dst_bpp * 8));
     if (!pxbuf)
         return {}; // failed to allocate buffer

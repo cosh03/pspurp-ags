@@ -45,6 +45,8 @@ void psp_prof_set_objects_info(void (*fn)(unsigned *alive, unsigned *slots));
 void psp_set_memory_release(void (*fn)(void));
 // screen modes (main/graphics_mode.cpp): Select+L cycles them; the saved one is applied after the gfx mode is set
 void psp_screen_cycle(void);
+// lastrun.log milestone with the heap in use (milestone=<name> t=<s> heap_used_kb=<n>)
+void psp_milestone(const char *name);
 // script API cost: "name:ms/calls" of the 3 costliest engine functions called by scripts since the last call
 void psp_api_prof_report(char *out, int size);
 void psp_screen_load(void);

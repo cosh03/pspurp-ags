@@ -147,6 +147,24 @@ ALFONT_FONT *TTFFontRenderer::LoadTTF(const AGS::Common::String &filename, int f
         return nullptr;
 
     const size_t lenof = reader->GetLength();
+#if AGS_PLATFORM_OS_PSP
+    // big fonts (CJK: 10+ MB) are read on demand from the game file instead of being loaded whole
+    if (lenof > 1024 * 1024)
+    {
+        Stream *in = reader.release(); // owned by the font from here on (closed in alfont_destroy_font)
+        ALFONT_FONT *alfptr = alfont_load_font_from_reader((unsigned long)lenof,
+            [](void *user, unsigned long offset, unsigned char *buffer, unsigned long count) -> unsigned long {
+                Stream *st = static_cast<Stream*>(user);
+                if (st->Seek((soff_t)offset, kSeekBegin) < 0) return 0;
+                return (unsigned long)st->Read(buffer, count);
+            },
+            [](void *user) { delete static_cast<Stream*>(user); }, in);
+        if (!alfptr)
+            return nullptr;
+        alfont_set_font_size_ex(alfptr, font_size, alfont_flags);
+        return alfptr;
+    }
+#endif
     std::vector<uint8_t> buf(lenof);
     reader->Read(buf.data(), lenof);
     reader.reset();

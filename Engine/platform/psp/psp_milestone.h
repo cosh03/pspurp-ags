@@ -8,8 +8,8 @@
 #define __AGS_EE_PLATFORM__PSP_MILESTONE_H
 #include "platform/platform.h"
 #if AGS_PLATFORM_OS_PSP
-#include "platform/psp/lastrun.h"
-#define PSP_MILESTONE(name) lr_milestone(name)
+#include "platform/psp/psp_system.h"
+#define PSP_MILESTONE(name) psp_milestone(name)
 #else
 #define PSP_MILESTONE(name) ((void)0)
 #endif
