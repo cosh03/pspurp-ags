@@ -14,6 +14,7 @@
 #if AGS_PLATFORM_OS_PSP
 
 #include <algorithm>
+#include <cmath>
 #include <stack>
 #include <malloc.h>
 #include <string.h>
@@ -228,7 +229,65 @@ static uint32_t vram_free_total()
 
 size_t PSPTextureTile::memSize() const
 {
-    return (size_t)stride * height * bpp_of(psm);
+    return (size_t)stride * dataH() * bpp_of(psm);
+}
+
+// 1 or 2: new (non render target) textures are stored at half size when the whole game is shown at 0.5x or less
+// (1280x720 on the 480x272 screen): a quarter of the memory and of the GE's texel reads, and a box-filtered image
+static int tex_reduce = 1;
+
+// average of 4 texels of one 16-bit GE format (5551: transparent unless 2+ of the 4 are opaque)
+static inline uint16_t avg4(int psm, const uint16_t *p)
+{
+    if (psm == GU_PSM_5650)
+    {
+        unsigned r = 0, g = 0, b = 0;
+        for (int i = 0; i < 4; i++) { r += p[i] & 0x1F; g += (p[i] >> 5) & 0x3F; b += p[i] >> 11; }
+        return (uint16_t)(((r + 2) >> 2) | (((g + 2) >> 2) << 5) | (((b + 2) >> 2) << 11));
+    }
+    if (psm == GU_PSM_5551)
+    {
+        unsigned r = 0, g = 0, b = 0, n = 0;
+        for (int i = 0; i < 4; i++)
+            if (p[i] & 0x8000) { r += p[i] & 0x1F; g += (p[i] >> 5) & 0x1F; b += (p[i] >> 10) & 0x1F; n++; }
+        return n >= 2 ? (uint16_t)(0x8000 | ((r + n / 2) / n) | (((g + n / 2) / n) << 5) | (((b + n / 2) / n) << 10)) : 0;
+    }
+    unsigned c[4] = { 0, 0, 0, 0 };
+    for (int i = 0; i < 4; i++)
+        for (int k = 0; k < 4; k++) c[k] += (p[i] >> (4 * k)) & 0xF;
+    return (uint16_t)(((c[0] + 2) >> 2) | (((c[1] + 2) >> 2) << 4) | (((c[2] + 2) >> 2) << 8) | (((c[3] + 2) >> 2) << 12));
+}
+
+// one bitmap row (16 or 32-bit AGS pixels) to the tile's 16-bit GE format
+static void convert_row(const uint8_t *line, uint16_t *dst, int w, int depth, bool opaque, bool has_alpha)
+{
+    if (depth == 16)
+    {
+        const uint16_t *src = (const uint16_t *)line;
+        if (opaque)
+            for (int x = 0; x < w; ++x) { const uint16_t p = src[x]; dst[x] = (uint16_t)(((p & 0x1F) << 11) | (p & 0x7E0) | (p >> 11)); }
+        else
+            for (int x = 0; x < w; ++x)
+            {
+                const uint16_t p = src[x];
+                dst[x] = (p == MASK_COLOR_16) ? 0 :
+                    (uint16_t)(0x8000 | ((p & 0x1F) << 10) | (((p >> 6) & 0x1F) << 5) | (p >> 11));
+            }
+        return;
+    }
+    const uint32_t *src = (const uint32_t *)line;
+    for (int x = 0; x < w; ++x)
+    {
+        const uint32_t p = src[x];
+        const uint32_t r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
+        if (opaque)
+            dst[x] = (uint16_t)(((b >> 3) << 11) | ((g >> 2) << 5) | (r >> 3));
+        else if (has_alpha)
+            dst[x] = (uint16_t)(((p >> 28) << 12) | ((b >> 4) << 8) | ((g >> 4) << 4) | (r >> 4));
+        else
+            dst[x] = ((p & 0xFFFFFF) == (MASK_COLOR_32 & 0xFFFFFF)) ? 0 :
+                (uint16_t)(0x8000 | ((b >> 3) << 10) | ((g >> 3) << 5) | (r >> 3));
+    }
 }
 
 PSPTexture::~PSPTexture()
@@ -245,6 +304,7 @@ PSPTexture::~PSPTexture()
                 vram_drop_cache_copy(&t);
                 tex_free(t.data);
             }
+            tex_free(t.mip1);
         }
         delete[] _tiles;
     }
@@ -405,6 +465,8 @@ void PSPGraphicsDriver::SetupViewport()
     _screenBackbuffer.Projection = glm::ortho(0.0f, (float)_srcRect.GetWidth(), 0.0f, (float)_srcRect.GetHeight(), 0.0f, 1.0f);
     _screenBackbuffer.Scaling = _scaling;
     _screenBackbuffer.Linear = _filter && _filter->UseLinearFiltering();
+    // whole game shown at 0.5x or less: keep new textures at half size (see tex_reduce)
+    tex_reduce = (_srcRect.GetWidth() >= 2 * _dstRect.GetWidth() && _srcRect.GetHeight() >= 2 * _dstRect.GetHeight()) ? 2 : 1;
 }
 
 bool PSPGraphicsDriver::SetDisplayMode(const DisplayMode &mode)
@@ -599,7 +661,8 @@ Texture *PSPGraphicsDriver::CreateTexture(int width, int height, int color_depth
         else
         {
             t->psm = (txflags & kTxFlags_Opaque) ? GU_PSM_5650 : (color_depth == 32 ? GU_PSM_4444 : GU_PSM_5551);
-            t->stride = (width + 7) & ~7;
+            t->reduce = (tex_reduce > 1 && width >= 2 && height >= 2) ? tex_reduce : 1;
+            t->stride = (t->dataW() + 7) & ~7;
         }
         t->data = tex_alloc(t->memSize());
         if (!t->data)
@@ -623,56 +686,40 @@ void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *
         for (int y = 0; y < h; ++y)
             memcpy(tile->data + y * tile->stride, bitmap->GetScanLine(y), w);
     }
-    else if (depth == 16)
+    else
     {
-        tile->psm = opaque ? GU_PSM_5650 : GU_PSM_5551;
-        for (int y = 0; y < h; ++y)
+        tile->psm = depth == 16 ? (opaque ? GU_PSM_5650 : GU_PSM_5551) :
+            (opaque ? GU_PSM_5650 : (has_alpha ? GU_PSM_4444 : GU_PSM_5551));
+        if (tile->reduce == 1)
         {
-            const uint16_t *src = (const uint16_t *)bitmap->GetScanLine(y);
-            uint16_t *dst = (uint16_t *)(tile->data + y * tile->stride * 2);
-            if (opaque)
-            {
-                for (int x = 0; x < w; ++x)
-                {
-                    const uint16_t p = src[x];
-                    dst[x] = (uint16_t)(((p & 0x1F) << 11) | (p & 0x7E0) | (p >> 11));
-                }
-            }
-            else
-            {
-                for (int x = 0; x < w; ++x)
-                {
-                    const uint16_t p = src[x];
-                    dst[x] = (p == MASK_COLOR_16) ? 0 :
-                        (uint16_t)(0x8000 | ((p & 0x1F) << 10) | (((p >> 6) & 0x1F) << 5) | (p >> 11));
-                }
-            }
+            for (int y = 0; y < h; ++y)
+                convert_row(bitmap->GetScanLine(y), (uint16_t *)(tile->data + y * tile->stride * 2), w, depth, opaque, has_alpha);
         }
-    }
-    else // 32-bit
-    {
-        tile->psm = opaque ? GU_PSM_5650 : (has_alpha ? GU_PSM_4444 : GU_PSM_5551);
-        for (int y = 0; y < h; ++y)
+        else
         {
-            const uint32_t *src = (const uint32_t *)bitmap->GetScanLine(y);
-            uint16_t *dst = (uint16_t *)(tile->data + y * tile->stride * 2);
-            for (int x = 0; x < w; ++x)
+            // half size: convert two rows, then average each 2x2 block
+            static std::vector<uint16_t> rows;
+            rows.resize((size_t)w * 2);
+            uint16_t *ra = rows.data(), *rb = rows.data() + w;
+            const int w1 = (w + 1) / 2, h1 = (h + 1) / 2;
+            for (int y = 0; y < h1; ++y)
             {
-                const uint32_t p = src[x];
-                const uint32_t r = (p >> 16) & 0xFF, g = (p >> 8) & 0xFF, b = p & 0xFF;
-                if (opaque)
-                    dst[x] = (uint16_t)(((b >> 3) << 11) | ((g >> 2) << 5) | (r >> 3));
-                else if (has_alpha)
-                    dst[x] = (uint16_t)(((p >> 28) << 12) | ((b >> 4) << 8) | ((g >> 4) << 4) | (r >> 4));
-                else
-                    dst[x] = ((p & 0xFFFFFF) == (MASK_COLOR_32 & 0xFFFFFF)) ? 0 :
-                        (uint16_t)(0x8000 | ((b >> 3) << 10) | ((g >> 3) << 5) | (r >> 3));
+                convert_row(bitmap->GetScanLine(2 * y), ra, w, depth, opaque, has_alpha);
+                convert_row(bitmap->GetScanLine(std::min(2 * y + 1, h - 1)), rb, w, depth, opaque, has_alpha);
+                uint16_t *dst = (uint16_t *)(tile->data + y * tile->stride * 2);
+                for (int x = 0; x < w1; ++x)
+                {
+                    const int xa = 2 * x, xb = std::min(2 * x + 1, w - 1);
+                    const uint16_t p[4] = { ra[xa], ra[xb], rb[xa], rb[xb] };
+                    dst[x] = avg4(tile->psm, p);
+                }
             }
         }
     }
     if ((uintptr_t)tile->data < 0x40000000u)
         sceKernelDcacheWritebackRange(tile->data, tile->memSize());
     tile->dirty = true;
+    tile->mip1Dirty = true;
 }
 
 void PSPGraphicsDriver::UpdateDDBFromBitmap(IDriverDependantBitmap *ddb, const Bitmap *bitmap, bool has_alpha)
@@ -744,7 +791,7 @@ bool PSPGraphicsDriver::VramCacheTile(PSPTextureTile *tile)
         const int bpp = bpp_of(tile->psm);
         const int row_px16 = tile->stride * bpp / 2;
         const int w16 = row_px16; // whole rows
-        int rows = tile->height;
+        int rows = tile->dataH();
         // GE transfers are limited to 512 rows/1024 wide per call
         for (int y = 0; y < rows; y += 512)
         {
@@ -875,6 +922,40 @@ void PSPGraphicsDriver::BindTile(PSPTextureTile *tile)
         sceGuClutMode(GU_PSM_8888, 0, 0xff, 0);
 }
 
+// Half-size copy of a 16-bit texture, each texel the average of a 2x2 block (box filter); drawn with linear
+// filtering instead of the full texture when a sprite is shrunk below 0.75x, so thin lines and text of
+// high-resolution games keep their weight instead of losing rows (a single bilinear tap only reads 2x2 texels).
+static bool build_mip1(PSPTextureTile *t)
+{
+    const int W = t->dataW(), H = t->dataH();
+    if (t->psm == GU_PSM_T8 || W < 2 || H < 2)
+        return false;
+    const int w1 = (W + 1) / 2, h1 = (H + 1) / 2;
+    const int stride1 = (w1 + 7) & ~7;
+    if (!t->mip1)
+    {
+        t->mip1 = tex_alloc((size_t)stride1 * h1 * 2);
+        if (!t->mip1)
+            return false;
+        t->mip1Stride = stride1;
+    }
+    for (int y = 0; y < h1; ++y)
+    {
+        const uint16_t *r0 = (const uint16_t *)(t->data + (size_t)std::min(2 * y, H - 1) * t->stride * 2);
+        const uint16_t *r1 = (const uint16_t *)(t->data + (size_t)std::min(2 * y + 1, H - 1) * t->stride * 2);
+        uint16_t *d = (uint16_t *)(t->mip1 + (size_t)y * stride1 * 2);
+        for (int x = 0; x < w1; ++x)
+        {
+            const int xa = 2 * x, xb = std::min(2 * x + 1, W - 1);
+            const uint16_t p[4] = { r0[xa], r0[xb], r1[xa], r1[xb] };
+            d[x] = avg4(t->psm, p);
+        }
+    }
+    sceKernelDcacheWritebackRange(t->mip1, (size_t)stride1 * h1 * 2);
+    t->mip1Dirty = false;
+    return true;
+}
+
 void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw_y,
     const glm::mat4 &projection, const glm::mat4 &matGlobal,
     const SpriteColorTransform &color, const Size &rend_sz)
@@ -950,10 +1031,16 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
             tile->width, tile->height, draw_x, draw_y, sx0, sy0, sx1, sy1, tile->psm, alpha,
             vp.Left, vp.Top, vp.GetWidth(), vp.GetHeight(), (int)txdata->RenderTarget);
 
-    // texture source: VRAM cache copy when possible
+    // texture source: VRAM cache copy when possible; the half-size copy for strong downscaling (Smooth mode)
     const bool is_rt = txdata->RenderTarget && tile->vramOff && !tile->vramSize;
+    const float scale_x = std::fabs((sx1 - sx0) / tile->dataW()), scale_y = std::fabs((sy1 - sy0) / tile->dataH());
+    const bool smooth = psp_screen_mode == PSP_SCREEN_SHARP && !is_rt;
+    const bool use_mip = smooth && scale_x < 0.75f && scale_y < 0.75f &&
+        ((tile->mip1 && !tile->mip1Dirty) || build_mip1(tile));
     const uint8_t *base;
-    if (is_rt)
+    if (use_mip)
+        base = tile->mip1;
+    else if (is_rt)
         base = (const uint8_t *)vram_ge(tile->vramOff);
     else if (VramCacheTile(tile))
         base = (const uint8_t *)vram_ge(tile->vramOff);
@@ -970,11 +1057,13 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
     else
         sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     const bool linear = (_smoothScaling && bmpToDraw->GetUseResampler() &&
-        bmpToDraw->GetSizeToRender() != bmpToDraw->GetSize()) || (_currentBackbuffer && _currentBackbuffer->Linear && is_rt);
+        bmpToDraw->GetSizeToRender() != bmpToDraw->GetSize()) || (_currentBackbuffer && _currentBackbuffer->Linear && is_rt) ||
+        use_mip || (smooth && (scale_x < 0.95f || scale_y < 0.95f));
     if (linear)
         sceGuTexFilter(GU_LINEAR, GU_LINEAR);
 
-    const int tw = tile->width, th = tile->height;
+    const int tw = use_mip ? (tile->dataW() + 1) / 2 : tile->dataW(), th = use_mip ? (tile->dataH() + 1) / 2 : tile->dataH();
+    const int tstride = use_mip ? tile->mip1Stride : tile->stride;
     const float dxdu = (sx1 - sx0) / tw, dydv = (sy1 - sy0) / th;
     const int STRIP = 64;
     for (int v0 = 0; v0 < th; v0 += 512)
@@ -985,9 +1074,9 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
         for (int u0 = 0; u0 < tw; u0 += STRIP)
         {
             const int cols = std::min(STRIP, tw - u0);
-            const uint8_t *tbp = base + (size_t)v0 * tile->stride * bpp + (size_t)u0 * bpp;
+            const uint8_t *tbp = base + (size_t)v0 * tstride * bpp + (size_t)u0 * bpp;
             // declared 128 wide: linear filtering reads the next strip's texels, not a clamped edge
-            sceGuTexImage(0, linear ? 128 : 64, tex_h, tile->stride, tbp);
+            sceGuTexImage(0, linear ? 128 : 64, tex_h, tstride, tbp);
             const float xa = sx0 + u0 * dxdu, xb = sx0 + (u0 + cols) * dxdu;
             GeVertex *v = (GeVertex *)sceGuGetMemory(2 * sizeof(GeVertex));
             float ua = 0.f, ub = (float)cols, va = 0.f, vb = (float)rows;
@@ -1112,6 +1201,7 @@ void PSPGraphicsDriver::PresentNative()
     _presentBackbuffer = _screenBackbuffer;
     if (sharp && k >= 2 && !exact && EnsurePrescale(sw * k, sh * k))
     {
+        _prescaleBackbuffer.Linear = false;
         SetBackbufferState(&_prescaleBackbuffer, false);
         RenderTexture(_nativeSurface, 0, 0, _prescaleBackbuffer.Projection, glmex::identity(),
             SpriteColorTransform(), _srcRect.GetSize());
@@ -1129,7 +1219,25 @@ void PSPGraphicsDriver::PresentNative()
         DestroyDDB(_prescaleSurface); // give its VRAM back to the texture cache
         _prescaleSurface = nullptr;
     }
-    // sharp with an exact integer scale or a downscale, or no VRAM: linear (exact: nearest is the same picture)
+    // Smooth downscale below 0.75x: first a 2:1 pass on the GE (linear sampling exactly between 2x2 texels =
+    // box filter) into a half-size VRAM target, then linear to the screen; a single bilinear pass only reads 2x2
+    // texels per screen pixel and drops thin lines.
+    if (sharp && (dw * 4 < sw * 3) && (dh * 4 < sh * 3) && EnsurePrescale(sw / 2, sh / 2))
+    {
+        const Size half(sw / 2, sh / 2);
+        _prescaleBackbuffer.Linear = true;
+        SetBackbufferState(&_prescaleBackbuffer, false);
+        RenderTexture(_nativeSurface, 0, 0, _prescaleBackbuffer.Projection, glmex::identity(),
+            SpriteColorTransform(), _srcRect.GetSize());
+        _presentBackbuffer.Projection = glm::ortho(0.0f, (float)half.Width, 0.0f, (float)half.Height, 0.0f, 1.0f);
+        _presentBackbuffer.RendSize = half;
+        _presentBackbuffer.Linear = true;
+        SetBackbufferState(&_presentBackbuffer, true);
+        RenderTexture(_prescaleSurface, 0, 0, _presentBackbuffer.Projection, glmex::identity(),
+            SpriteColorTransform(), half);
+        return;
+    }
+    // sharp with an exact integer scale or a mild downscale, or no VRAM: linear (exact: nearest is the same)
     _presentBackbuffer.Linear = sharp && !exact;
     SetBackbufferState(&_presentBackbuffer, true);
     RenderTexture(_nativeSurface, 0, 0, _presentBackbuffer.Projection, glmex::identity(),

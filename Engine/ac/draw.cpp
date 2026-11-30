@@ -1302,10 +1302,78 @@ void invalidate_sprite_glob(int x1, int y1, IDriverDependantBitmap *pic)
     invalidate_rect_global(x1, y1, x1 + pic->GetWidth(), y1 + pic->GetHeight());
 }
 
+#if AGS_PLATFORM_OS_PSP
+// Textures of the room's background frames, kept while their images are unchanged, so an animated background
+// (bg frames switching a few times a second) is not converted and uploaded again on every switch
+// (1280x720: a full-screen upload each time). LRU within a budget.
+namespace {
+struct PspBgTex { int frame; IDriverDependantBitmap *ddb; size_t bytes; unsigned last_use; };
+std::vector<PspBgTex> psp_bg_tex;
+unsigned psp_bg_clock;
+const size_t PspBgBudget = 3 * 1024 * 1024;
+}
+
+void psp_bg_tex_invalidate(int frame)
+{
+    for (auto &t : psp_bg_tex)
+        if (frame < 0 || t.frame == frame) t.frame = -1; // texture reused for the next upload
+}
+
+void psp_bg_tex_release()
+{
+    for (auto &t : psp_bg_tex)
+        if (t.ddb) gfxDriver->DestroyDDB(t.ddb);
+    psp_bg_tex.clear();
+}
+
+static IDriverDependantBitmap *psp_bg_tex_get(int frame, Bitmap *img)
+{
+    PspBgTex *hit = nullptr, *reuse = nullptr;
+    for (auto &t : psp_bg_tex)
+    {
+        if (t.frame == frame) hit = &t;
+        else if (!reuse || t.last_use < reuse->last_use) reuse = &t;
+    }
+    // 16-bit texture; games shown at 0.5x or less keep textures at half size (see tex_reduce in ali3dpsp.cpp)
+    const bool reduced = img->GetWidth() >= 960 && img->GetHeight() >= 544;
+    const size_t bytes = (size_t)img->GetWidth() * img->GetHeight() * 2 / (reduced ? 4 : 1);
+    if (hit)
+    {
+        hit->last_use = ++psp_bg_clock;
+        return hit->ddb;
+    }
+    size_t total = 0;
+    for (auto &t : psp_bg_tex) total += t.bytes;
+    PspBgTex *slot = hit;
+    if (!slot && (psp_bg_tex.empty() || total + bytes <= PspBgBudget))
+    {
+        psp_bg_tex.push_back({ -1, nullptr, bytes, 0 });
+        slot = &psp_bg_tex.back();
+    }
+    if (!slot) slot = reuse; // over budget: recycle the least recently used frame's texture
+    slot->ddb = recycle_ddb_bitmap(slot->ddb, img, false, true);
+    slot->frame = frame;
+    slot->bytes = bytes;
+    slot->last_use = ++psp_bg_clock;
+    return slot->ddb;
+}
+#endif
+
 void mark_current_background_dirty()
 {
     current_background_is_dirty = true;
+#if AGS_PLATFORM_OS_PSP
+    psp_bg_tex_invalidate(-1); // some frame's image changed (RawDraw* may draw on any frame)
+#endif
 }
+
+#if AGS_PLATFORM_OS_PSP
+// a background frame switch: the frame's image did not change
+void mark_current_background_frame_changed()
+{
+    current_background_is_dirty = true;
+}
+#endif
 
 
 void draw_and_invalidate_text(Bitmap *ds, int x1, int y1, int font, color_t text_color, const char *text)
@@ -2365,8 +2433,12 @@ void prepare_room_sprites()
     // Note that software DDB is just a tiny wrapper around bitmap, so overhead is negligible.
     if (current_background_is_dirty || !roomBackgroundBmp)
     {
+#if AGS_PLATFORM_OS_PSP
+        roomBackgroundBmp = psp_bg_tex_get(play.bg_frame, thisroom.BgImages[play.bg_frame].get());
+#else
         roomBackgroundBmp =
             recycle_ddb_bitmap(roomBackgroundBmp, thisroom.BgImages[play.bg_frame].get(), false, true);
+#endif
     }
     if (drawstate.FullFrameRedraw)
     {

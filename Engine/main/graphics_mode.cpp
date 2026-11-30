@@ -662,6 +662,14 @@ void graphics_mode_shutdown()
 
 static const char *psp_screen_ids[] = { "nearest", "sharp", "pixel" }; // PSP_SCREEN_* order
 
+// game frame bigger than the PSP screen: shown shrunk (no integer scale, so no Pixel-perfect; "Sharp" is "Smooth")
+static bool psp_screen_downscaled()
+{
+    if (!gfxDriver) return false;
+    const Size native = gfxDriver->GetNativeSize();
+    return native.Width > 480 || native.Height > 272;
+}
+
 static void psp_screen_apply(bool announce)
 {
     using namespace AGS::Engine::PSPGE;
@@ -677,7 +685,7 @@ static void psp_screen_apply(bool announce)
     String scale = (psp_screen_mode == PSP_SCREEN_PIXEL && integer) ?
         String::FromFormat("%dx", dst.GetWidth() / native.Width) :
         String::FromFormat("fill %d.%02dx", hundredths / 100, hundredths % 100);
-    const char *name = psp_screen_mode == PSP_SCREEN_SHARP ? "Sharp" :
+    const char *name = psp_screen_mode == PSP_SCREEN_SHARP ? (psp_screen_downscaled() ? "Smooth" : "Sharp") :
         (psp_screen_mode == PSP_SCREEN_PIXEL ? "Pixel-perfect" : "Nearest");
     psp_screen_overlay(String::FromFormat("Screen: %s - %s", name, scale.GetCStr()).GetCStr());
 }
@@ -687,6 +695,9 @@ extern "C" void psp_screen_load(void)
     using namespace AGS::Engine::PSPGE;
     String path = String::FromFormat("%s/screen.cfg", psp_game_dir());
     auto in = File::OpenFileRead(path);
+    // default: Nearest, but Smooth (area-filtered) for games bigger than the screen
+    if (!in && psp_screen_downscaled())
+        psp_screen_mode = PSP_SCREEN_SHARP;
     if (in)
     {
         String text = String::FromStream(in.get(), 32);
@@ -703,6 +714,8 @@ extern "C" void psp_screen_cycle(void)
 {
     using namespace AGS::Engine::PSPGE;
     psp_screen_mode = (psp_screen_mode + 1) % PSP_SCREEN_MODES;
+    if (psp_screen_mode == PSP_SCREEN_PIXEL && psp_screen_downscaled())
+        psp_screen_mode = (psp_screen_mode + 1) % PSP_SCREEN_MODES; // no integer scale below 1x
     psp_log(String::FromFormat("screen mode: %s", psp_screen_ids[psp_screen_mode]).GetCStr());
     psp_screen_apply(true);
     String path = String::FromFormat("%s/screen.cfg", psp_game_dir());

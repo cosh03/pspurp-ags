@@ -51,6 +51,12 @@ struct PSPTextureTile : public TextureTile
     uint32_t vramSize = 0;    // VRAM cache copy size
     uint32_t lastUse = 0;     // frame of last use (VRAM cache LRU)
     bool dirty = true;        // RAM data changed since the VRAM copy was made
+    int reduce = 1;           // 2: data kept at half size (2x2 box filter) - games shown at 0.5x or less
+    int dataW() const { return (width + reduce - 1) / reduce; }
+    int dataH() const { return (height + reduce - 1) / reduce; }
+    uint8_t *mip1 = nullptr;  // half-size 2x2 box-filtered copy, made on demand for strong downscaling (RAM)
+    int mip1Stride = 0;
+    bool mip1Dirty = true;    // data changed since mip1 was made
     size_t memSize() const;
 };
 

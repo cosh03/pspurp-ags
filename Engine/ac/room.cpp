@@ -343,11 +343,16 @@ void unload_old_room()
     cancel_all_scripts();
     events.clear();  // cancel any pending room events
 
+#if AGS_PLATFORM_OS_PSP
+    psp_bg_tex_release(); // roomBackgroundBmp is one of these
+    roomBackgroundBmp = nullptr;
+#else
     if (roomBackgroundBmp != nullptr)
     {
         gfxDriver->DestroyDDB(roomBackgroundBmp);
         roomBackgroundBmp = nullptr;
     }
+#endif
 
     if (croom==nullptr) ;
     else if (roominst!=nullptr) {
@@ -1153,7 +1158,11 @@ int bg_just_changed = 0;
 void on_background_frame_change () {
 
     invalidate_screen();
+#if AGS_PLATFORM_OS_PSP
+    mark_current_background_frame_changed();
+#else
     mark_current_background_dirty();
+#endif
 
     // get the new frame's palette
     memcpy (palette, thisroom.BgFrames[play.bg_frame].Palette, sizeof(RGB) * 256);
@@ -1255,6 +1264,9 @@ void on_room_bg_surface_release(uint32_t bgindex, bool modified)
             mark_current_background_dirty();
         }
         play.room_bg_modified[bgindex] = true;
+#if AGS_PLATFORM_OS_PSP
+        psp_bg_tex_invalidate((int)bgindex);
+#endif
     }
     RoomBgDS[bgindex] = 0;
 }

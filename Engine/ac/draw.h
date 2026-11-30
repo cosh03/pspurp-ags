@@ -123,6 +123,11 @@ void invalidate_camera_frame(int index);
 void invalidate_rect(int x1, int y1, int x2, int y2, bool in_room);
 
 void mark_current_background_dirty();
+#if AGS_PLATFORM_OS_PSP
+void mark_current_background_frame_changed();
+void psp_bg_tex_invalidate(int frame); // -1: all
+void psp_bg_tex_release();
+#endif
 
 // Avoid freeing and reallocating the memory if possible
 Common::Bitmap *recycle_bitmap(Common::Bitmap *bimp, int coldep, int wid, int hit, bool make_transparent = false);
