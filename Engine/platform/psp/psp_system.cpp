@@ -34,6 +34,7 @@ extern "C" {
 
 extern int displayed_room; // engine global (C++ linkage), for the stats / event lines
 void psp_mem_breakdown(char *out, int size); // ac/draw.cpp
+void psp_log_room_objects(); // ac/draw.cpp
 
 PSP_MODULE_INFO("PSPURP AGS", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -263,13 +264,17 @@ static void *psp_new_retry(size_t n)
 }
 void *operator new(size_t n)
 {
+    psp_alloc_caller = __builtin_return_address(0);
     void *p = malloc(n ? n : 1);
+    psp_alloc_caller = nullptr;
     if (!p && !(p = psp_new_retry(n))) return psp_new_fail(n, __builtin_return_address(0));
     return p;
 }
 void *operator new[](size_t n)
 {
+    psp_alloc_caller = __builtin_return_address(0);
     void *p = malloc(n ? n : 1);
+    psp_alloc_caller = nullptr;
     if (!p && !(p = psp_new_retry(n))) return psp_new_fail(n, __builtin_return_address(0));
     return p;
 }
@@ -474,6 +479,9 @@ static void log_mem_breakdown(const char *when)
     psp_bigalloc_stats(&big_used, &big_size, &big_largest, &big_fb);
     lr_printf("mem", "%s room=%d heap_used_kb=%u big=%u/%u maxblk=%u %s", when, displayed_room, psp_heap_used_kb(),
         big_used, big_size, big_largest, b);
+    static char top[200];
+    psp_bigalloc_top(top, sizeof top);
+    lr_printf("mem", "%s big_by_caller_kb %s", when, top);
 }
 
 void psp_frame_tick(void)
@@ -481,7 +489,9 @@ void psp_frame_tick(void)
     frames++;
     {
         static int last_room = -1000;
-        if (displayed_room != last_room) { last_room = displayed_room; log_mem_breakdown("room"); }
+        static unsigned room_t0;
+        if (displayed_room != last_room) { last_room = displayed_room; log_mem_breakdown("room"); room_t0 = sceKernelGetSystemTimeLow(); }
+        else if (room_t0 && sceKernelGetSystemTimeLow() - room_t0 > 2000000u) { room_t0 = 0; psp_log_room_objects(); log_mem_breakdown("room+5s"); }
     }
     const unsigned now32 = sceKernelGetSystemTimeLow();
     if (last_tick && now32 - last_tick > worst_us) worst_us = now32 - last_tick;

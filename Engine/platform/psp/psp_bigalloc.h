@@ -7,6 +7,8 @@ extern "C" {
 #endif
 /* reserve the region (KB, shrunk if the heap cannot give it); returns the KB reserved */
 unsigned psp_bigalloc_init(unsigned kb);
+void psp_bigalloc_top(char *out, int size);
+extern void *volatile psp_alloc_caller;
 void psp_bigalloc_stats(unsigned *used_kb, unsigned *size_kb, unsigned *largest_kb, unsigned *fallback_count);
 #ifdef __cplusplus
 }

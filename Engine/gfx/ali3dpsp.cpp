@@ -1023,7 +1023,8 @@ void PSPGraphicsDriver::BindTile(PSPTextureTile *tile)
 }
 
 // Half-size copy of a 16-bit texture, each texel the average of a 2x2 block (box filter); drawn with linear
-// filtering instead of the full texture when a sprite is shrunk below 0.75x, so thin lines and text of
+// filtering instead of the full texture when a sprite is shrunk below 0.6x (not at 0.75x, the usual scale of
+// half-size textures in 1280x720 games: the mip was then magnified and room objects looked blurry), so thin lines and text of
 // high-resolution games keep their weight instead of losing rows (a single bilinear tap only reads 2x2 texels).
 static bool build_mip1(PSPTextureTile *t)
 {
@@ -1143,7 +1144,7 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
     const bool is_rt = txdata->RenderTarget && tile->vramOff && !tile->vramSize;
     const float scale_x = std::fabs((sx1 - sx0) / tile->dataW()), scale_y = std::fabs((sy1 - sy0) / tile->dataH());
     const bool smooth = psp_screen_mode == PSP_SCREEN_SHARP && !is_rt;
-    const bool use_mip = smooth && scale_x < 0.75f && scale_y < 0.75f &&
+    const bool use_mip = smooth && scale_x < 0.6f && scale_y < 0.6f &&
         ((tile->mip1 && !tile->mip1Dirty) || build_mip1(tile));
     const uint8_t *base;
     if (use_mip)

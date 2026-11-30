@@ -129,6 +129,7 @@ void psp_bg_tex_invalidate(int frame); // -1: all
 void psp_bg_tex_release();
 void psp_mem_breakdown(char *out, int size);
 void psp_adjust_sprite_cache();
+void psp_log_room_objects();
 #endif
 
 // Avoid freeing and reallocating the memory if possible

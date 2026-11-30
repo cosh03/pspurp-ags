@@ -563,11 +563,14 @@ HError LoadRoom(const String &filename, RoomStruct *room, AssetManager *mgr, boo
     auto in = mgr->OpenAsset(filename);
     if (in == nullptr)
         return new RoomFileError(kRoomFileErr_FileOpenFailed, String::FromFormat("Filename: %s.", filename.GetCStr()));
+    // free the previous room's images first, and move (not copy) the loaded data into place: the old room,
+    // the loaded room and a copy of it used to be in memory at once (a wide 2994x720 room ran out of memory)
+    room->Free();
     RoomData room_data;
     HRoomFileError err = LoadRoom(&room_data, std::move(in), game_is_hires, &sprinfos);
     if (!err)
         return new Error(*err);
-    *room = RoomStruct(room_data);
+    *room = std::move(room_data);
     return HError::None();
 }
 

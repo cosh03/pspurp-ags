@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdio.h>
 #include <malloc.h>
 #include "platform/psp/psp_bigalloc.h"
 
@@ -25,6 +26,8 @@ void *__real_realloc(void *p, size_t n);
 static uint8_t *region, *region_end;
 static unsigned npages;
 static uint16_t *alloc_len;                 /* pages of the block starting at page i (0 = no block starts here) */
+static uint32_t *alloc_caller;              /* who allocated the block starting at page i (memory breakdown) */
+void *volatile psp_alloc_caller;            /* set by operator new around its malloc */
 static struct { uint16_t start, len; } fr[MAX_RANGES];   /* free ranges, sorted by start */
 static int nfr;
 static volatile unsigned used_pages, peak_pages, fallbacks;
@@ -37,12 +40,14 @@ unsigned psp_bigalloc_init(unsigned kb)
     unsigned pages = kb * 1024u / PAGE;
     if (pages > 65535u) pages = 65535u;
     while (pages > 256u) {
-        uint8_t *r = __real_malloc(pages * PAGE + PAGE + pages * sizeof(uint16_t));
+        uint8_t *r = __real_malloc(pages * PAGE + PAGE + pages * (sizeof(uint16_t) + sizeof(uint32_t)));
         if (r) {
             region = (uint8_t *)(((uintptr_t)r + PAGE - 1) & ~(uintptr_t)(PAGE - 1));
             region_end = region + pages * PAGE;
             alloc_len = (uint16_t *)region_end;
             memset(alloc_len, 0, pages * sizeof(uint16_t));
+            alloc_caller = (uint32_t *)(alloc_len + pages);
+            memset(alloc_caller, 0, pages * sizeof(uint32_t));
             npages = pages;
             fr[0].start = 0; fr[0].len = (uint16_t)pages; nfr = 1;
             return pages * PAGE / 1024u;
@@ -52,7 +57,7 @@ unsigned psp_bigalloc_init(unsigned kb)
     return 0;
 }
 
-static void *big_alloc(size_t n)
+static void *big_alloc(size_t n, void *ra)
 {
     if (!region) return NULL;
     const unsigned need = (unsigned)((n + PAGE - 1) / PAGE);
@@ -74,6 +79,7 @@ static void *big_alloc(size_t n)
             fr[best].len -= need;
         }
         alloc_len[start] = (uint16_t)need;
+        alloc_caller[start] = (uint32_t)(uintptr_t)(psp_alloc_caller ? psp_alloc_caller : ra);
         used_pages += need;
         if (used_pages > peak_pages) peak_pages = used_pages;
         p = region + start * PAGE;
@@ -116,7 +122,7 @@ static void big_free(void *p)
 void *__wrap_malloc(size_t n)
 {
     if (n >= BIG_MIN) {
-        void *p = big_alloc(n);
+        void *p = big_alloc(n, __builtin_return_address(0));
         if (p) return p;
         fallbacks++;
     }
@@ -135,7 +141,7 @@ void *__wrap_calloc(size_t n, size_t m)
     const size_t t = n * m;
     if (m && t / m != n) return NULL;
     if (t >= BIG_MIN) {
-        void *p = big_alloc(t);
+        void *p = big_alloc(t, __builtin_return_address(0));
         if (p) { memset(p, 0, t); return p; }
         fallbacks++;
     }
@@ -147,7 +153,7 @@ void *__wrap_realloc(void *p, size_t n)
     if (!p) return __wrap_malloc(n);
     if (!is_big(p)) {
         if (n < BIG_MIN) return __real_realloc(p, n);
-        void *q = big_alloc(n);
+        void *q = big_alloc(n, __builtin_return_address(0));
         if (!q) { fallbacks++; return __real_realloc(p, n); }
         size_t old = malloc_usable_size(p);
         memcpy(q, p, old < n ? old : n);
@@ -163,6 +169,30 @@ void *__wrap_realloc(void *p, size_t n)
     memcpy(q, p, have < n ? have : n);
     big_free(p);
     return q;
+}
+
+/* "caller:KB" of the 8 biggest users of the region (symbolize with psp-addr2line) */
+void psp_bigalloc_top(char *out, int size)
+{
+    struct { uint32_t caller; unsigned pages; } t[64];
+    int nt = 0;
+    int s = lock();
+    for (unsigned i = 0; i < npages; i++) {
+        if (!alloc_len[i]) continue;
+        int k = 0;
+        while (k < nt && t[k].caller != alloc_caller[i]) k++;
+        if (k == nt) { if (nt == 64) continue; t[nt].caller = alloc_caller[i]; t[nt].pages = 0; nt++; }
+        t[k].pages += alloc_len[i];
+    }
+    unlock(s);
+    int n = 0;
+    out[0] = 0;
+    for (int r = 0; r < 8 && nt > 0 && n < size; r++) {
+        int best = 0;
+        for (int k = 1; k < nt; k++) if (t[k].pages > t[best].pages) best = k;
+        n += snprintf(out + n, size - n, "%s%08x:%u", r ? " " : "", (unsigned)t[best].caller, t[best].pages * (PAGE / 1024u));
+        t[best] = t[--nt];
+    }
 }
 
 void psp_bigalloc_stats(unsigned *used_kb, unsigned *size_kb, unsigned *largest_kb, unsigned *fallback_count)

@@ -1402,6 +1402,22 @@ void psp_adjust_sprite_cache()
         spriteset.SetMaxCacheSize((size_t)cap * 1024);
 }
 
+// agsdebug.log (with a debuglog file): room objects with their sprites, sizes and zoom (rendering checks)
+void psp_log_room_objects()
+{
+    if (!psp_log_enabled() || !croom) return;
+    for (uint32_t i = 0; i < croom->numobj; ++i)
+    {
+        const auto &o = croom->obj[i];
+        const bool ok = spriteset.DoesSpriteExist(o.num);
+        Bitmap *b = ok ? spriteset[o.num] : nullptr;
+        psp_log(String::FromFormat("room %d obj %u on=%d spr=%d %dx%d d%d alphaflag=%d at %d,%d zoom=%d last=%dx%d transp=%d",
+            displayed_room, i, (int)o.on, (int)o.num, b ? b->GetWidth() : 0, b ? b->GetHeight() : 0, b ? b->GetColorDepth() : 0,
+            ok ? (int)((game.SpriteInfos[o.num].Flags & SPF_ALPHACHANNEL) != 0) : -1, o.x, o.y, (int)o.zoom,
+            (int)o.last_width, (int)o.last_height, o.transparent).GetCStr());
+    }
+}
+
 // memory by category (KB), for lastrun.log at room changes and out-of-memory errors
 void psp_mem_breakdown(char *out, int size)
 {
