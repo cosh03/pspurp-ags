@@ -17,6 +17,8 @@
 #endif
 #include "media/audio/audio_core.h"
 #include "platform/psp/psp_prof.h"
+#include <algorithm>
+#include <SDL_sound.h>
 #if AGS_PLATFORM_OS_PSP
 #include <pspthreadman.h>
 #endif
@@ -176,8 +178,95 @@ static int audio_core_slot_init(std::unique_ptr<SDLDecoder> decoder)
     return handle;
 }
 
+#if AGS_PLATFORM_OS_PSP
+// Short compressed clips (footsteps, clicks...) are decoded once into 16-bit PCM and kept as in-memory WAV
+// files (LRU, 1.5 MB): opening an Ogg stream costs stb_vorbis up to ~125 ms on the PSP (its setup math is
+// double precision, soft-float there), and AGS opens clips on the main thread, so every frame-linked footstep
+// dropped a frame. A WAV opens in well under a millisecond.
+namespace {
+const size_t PcmMaxCompressed = 48 * 1024;   // ~3 s of Ogg
+const size_t PcmMaxWav = 512 * 1024;
+const size_t PcmBudget = 1536 * 1024;
+struct PcmEntry { uint64_t key; std::shared_ptr<std::vector<uint8_t>> wav; unsigned last_use; };
+std::vector<PcmEntry> pcm_cache;
+size_t pcm_bytes;
+unsigned pcm_clock;
+}
+
+static uint64_t pcm_key(const std::vector<uint8_t> &d)
+{
+    uint64_t h = 1469598103934665603ULL;
+    const size_t n = std::min<size_t>(d.size(), 4096);
+    for (size_t i = 0; i < n; ++i) { h ^= d[i]; h *= 1099511628211ULL; }
+    return h ^ ((uint64_t)d.size() << 40);
+}
+
+static std::shared_ptr<std::vector<uint8_t>> pcm_make_wav(const std::vector<uint8_t> &data, const String &ext)
+{
+    Sound_AudioInfo want;
+    want.format = AUDIO_S16LSB; want.channels = 0; want.rate = 0; // keep channels and rate
+    Sound_Sample *s = Sound_NewSampleFromMem(data.data(), (Uint32)data.size(), ext.GetCStr(), nullptr, 64 * 1024);
+    if (!s) return nullptr;
+    want.channels = s->actual.channels; want.rate = s->actual.rate;
+    Sound_FreeSample(s);
+    s = Sound_NewSampleFromMem(data.data(), (Uint32)data.size(), ext.GetCStr(), &want, 64 * 1024);
+    if (!s) return nullptr;
+    const Uint32 n = Sound_DecodeAll(s);
+    std::shared_ptr<std::vector<uint8_t>> wav;
+    if (n > 0 && n + 44 <= PcmMaxWav && !(s->flags & SOUND_SAMPLEFLAG_ERROR))
+    {
+        wav = std::make_shared<std::vector<uint8_t>>(44 + n);
+        uint8_t *w = wav->data();
+        const uint32_t ch = s->desired.channels, rate = s->desired.rate;
+        auto put32 = [](uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; };
+        auto put16 = [](uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; };
+        memcpy(w, "RIFF", 4); put32(w + 4, 36 + n); memcpy(w + 8, "WAVEfmt ", 8); put32(w + 16, 16);
+        put16(w + 20, 1); put16(w + 22, ch); put32(w + 24, rate); put32(w + 28, rate * ch * 2);
+        put16(w + 32, ch * 2); put16(w + 34, 16); memcpy(w + 36, "data", 4); put32(w + 40, n);
+        memcpy(w + 44, s->buffer, n);
+    }
+    Sound_FreeSample(s);
+    return wav;
+}
+
+// returns a cached / new WAV for a short Ogg/MP3 clip, or nullptr to play the data as it is
+static std::shared_ptr<std::vector<uint8_t>> pcm_lookup(const std::vector<uint8_t> &data, const String &ext)
+{
+    if (data.size() > PcmMaxCompressed || ext.CompareNoCase("wav") == 0 || ext.CompareNoCase("voc") == 0)
+        return nullptr;
+    const uint64_t key = pcm_key(data);
+    for (auto &e : pcm_cache)
+        if (e.key == key) { e.last_use = ++pcm_clock; return e.wav; }
+    auto wav = pcm_make_wav(data, ext);
+    if (!wav) return nullptr;
+    while (!pcm_cache.empty() && pcm_bytes + wav->size() > PcmBudget)
+    {
+        auto lru = std::min_element(pcm_cache.begin(), pcm_cache.end(),
+            [](const PcmEntry &a, const PcmEntry &b) { return a.last_use < b.last_use; });
+        pcm_bytes -= lru->wav->size();
+        pcm_cache.erase(lru);
+    }
+    pcm_cache.push_back({ key, wav, ++pcm_clock });
+    pcm_bytes += wav->size();
+    return wav;
+}
+#endif
+
 int audio_core_slot_init(std::shared_ptr<std::vector<uint8_t>> &data, const String &extension_hint, bool repeat)
 {
+#if AGS_PLATFORM_OS_PSP
+    {
+        const unsigned prof_t = psp_prof_now();
+        auto wav = pcm_lookup(*data, extension_hint);
+        psp_prof_add(PSP_PROF_SNDOPEN, prof_t);
+        if (wav)
+        {
+            auto wav_dec = std::make_unique<SDLDecoder>(wav, "wav", repeat);
+            if (wav_dec->Open())
+                return audio_core_slot_init(std::move(wav_dec));
+        }
+    }
+#endif
     auto decoder = std::make_unique<SDLDecoder>(data, extension_hint, repeat);
 #if AGS_PLATFORM_OS_PSP
     const unsigned prof_t = psp_prof_now();
@@ -237,27 +326,6 @@ void audio_core_entry_poll()
     // burn off any errors for new loop
     dump_al_errors();
 
-#if AGS_PLATFORM_OS_PSP
-    // at most ~4 ms of decoding per wake-up (the thread runs above the main loop): the slots not reached this
-    // time come first on the next wake-up, 10 ms later
-    static size_t start;
-    const size_t count = g_acore.slots_.size();
-    if (count == 0) return;
-    const unsigned t0 = psp_prof_now();
-    auto it = g_acore.slots_.begin();
-    std::advance(it, start % count);
-    size_t done = 0;
-    for (; done < count; ++done) {
-        try {
-            it->second->Poll();
-        } catch (const std::exception& e) {
-            Debug::Printf(kDbgMsg_Error, "AudioCore poll exception: %s", e.what());
-        }
-        if (++it == g_acore.slots_.end()) it = g_acore.slots_.begin();
-        if (psp_prof_now() - t0 > 4000u) { ++done; break; }
-    }
-    start = (start + done) % count;
-#else
     for (auto &entry : g_acore.slots_) {
         auto &slot = entry.second;
 
@@ -267,7 +335,6 @@ void audio_core_entry_poll()
             Debug::Printf(kDbgMsg_Error, "AudioCore poll exception: %s", e.what());
         }
     }
-#endif
 }
 
 #if !defined(AGS_DISABLE_THREADS)
@@ -291,11 +358,7 @@ static void audio_core_entry()
         audio_core_entry_poll();
 #endif
 
-#if AGS_PLATFORM_OS_PSP
-        g_acore.mixer_cv.wait_for(lk, std::chrono::milliseconds(10));
-#else
         g_acore.mixer_cv.wait_for(lk, std::chrono::milliseconds(50));
-#endif
     }
 }
 #endif

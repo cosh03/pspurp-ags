@@ -36,8 +36,8 @@ class OpenAlSource
 public:
     // Max sound buffers to queue before/during processing
 #if AGS_PLATFORM_OS_PSP
-    // small buffers (8 KB, see sdldecoder.cpp), so more of them: ~370 ms of 16-bit stereo queued per source
-    static const ALuint MaxQueue = 8;
+    // more decoded audio queued per source: the decoder thread can be held up by the main thread on the PSP
+    static const ALuint MaxQueue = 3;
 #else
     static const ALuint MaxQueue = 2;
 #endif

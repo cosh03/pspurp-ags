@@ -139,7 +139,7 @@ const Sound_DecoderFunctions __Sound_DecoderFunctions_VORBIS =
 {
     {
         extensions_vorbis_t,
-        "Ogg Vorbis audio (Tremor; stb_vorbis with [sound] vorbis=stb)",
+        "Ogg Vorbis audio (stb_vorbis; Tremor with [sound] vorbis=tremor)",
         "PSPURP AGS player",
         "https://xiph.org/vorbis/"
     },

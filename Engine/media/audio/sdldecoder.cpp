@@ -56,13 +56,7 @@ const void *SDLResampler::Convert(const void *data, size_t sz, size_t &out_sz)
 //-----------------------------------------------------------------------------
 // SDLDecoder
 //-----------------------------------------------------------------------------
-#if AGS_PLATFORM_OS_PSP
-// small decode steps: the decoder thread runs above the main thread on the PSP, so one step must never take a
-// whole frame (64 KB of float stereo = 186 ms of audio = a 20-40 ms decode burst on the hardware; 8 KB = 46 ms of 16-bit stereo)
-const auto SampleDefaultBufferSize = 8 * 1024;
-#else
 const auto SampleDefaultBufferSize = 64 * 1024;
-#endif
 
 SDLDecoder::SDLDecoder(std::shared_ptr<std::vector<uint8_t>> &data,
     const AGS::Common::String &ext_hint, bool repeat)
