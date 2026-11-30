@@ -55,7 +55,9 @@ struct ALFONT_FONT {
     int mono_available, aa_available;
     unsigned char *bmp;
     unsigned char *aabmp;
-  } *cached_glyphs;       /* array to know which glyphs have been cached */
+  } **glyph_pages;        /* glyph cache entries in pages of 256, allocated when used (a CJK font has
+                             30000+ glyphs: one flat array took ~1.5 MB per font size) */
+  int num_glyph_pages;
   int *fixed_sizes;       /* array with the fixed sizes */
   char *language;		  /* language */
   int type;				  /* Code Convert(Please Use TYPE_WIDECHAR for ASCII to UNICODE) */
@@ -193,19 +195,37 @@ static void _alfont_reget_fixed_sizes(ALFONT_FONT *f) {
 }
 
 
+#define ALFONT_GLYPH_PAGE 256
+
+/* the cache entry of a glyph; its page is allocated (zeroed: not cached) on first use */
+static struct _ALFONT_CACHED_GLYPH *_alfont_glyph(ALFONT_FONT *f, int glyph_number) {
+  static struct _ALFONT_CACHED_GLYPH dummy;
+  const int page = glyph_number / ALFONT_GLYPH_PAGE;
+  if (!f->glyph_pages || page < 0 || page >= f->num_glyph_pages) {
+    memset(&dummy, 0, sizeof(dummy));
+    return &dummy;
+  }
+  if (!f->glyph_pages[page]) {
+    f->glyph_pages[page] = calloc(ALFONT_GLYPH_PAGE, sizeof(struct _ALFONT_CACHED_GLYPH));
+    if (!f->glyph_pages[page]) {
+      memset(&dummy, 0, sizeof(dummy));
+      return &dummy;
+    }
+  }
+  return &f->glyph_pages[page][glyph_number % ALFONT_GLYPH_PAGE];
+}
+
 static void _alfont_uncache_glyphs(ALFONT_FONT *f) {
-  if (f->cached_glyphs) {
-    int i;
-    for (i = 0; i < f->face->num_glyphs; i++) {
-      if (f->cached_glyphs[i].is_cached) {
-        f->cached_glyphs[i].is_cached = 0;
-        if (f->cached_glyphs[i].bmp) {
-          free(f->cached_glyphs[i].bmp);
-          f->cached_glyphs[i].bmp = NULL;
-        }
-        if (f->cached_glyphs[i].aabmp) {
-          free(f->cached_glyphs[i].aabmp);
-          f->cached_glyphs[i].aabmp = NULL;
+  if (f->glyph_pages) {
+    int p, i;
+    for (p = 0; p < f->num_glyph_pages; p++) {
+      struct _ALFONT_CACHED_GLYPH *g = f->glyph_pages[p];
+      if (!g) continue;
+      for (i = 0; i < ALFONT_GLYPH_PAGE; i++) {
+        if (g[i].is_cached) {
+          g[i].is_cached = 0;
+          if (g[i].bmp) { free(g[i].bmp); g[i].bmp = NULL; }
+          if (g[i].aabmp) { free(g[i].aabmp); g[i].aabmp = NULL; }
         }
       }
     }
@@ -217,16 +237,16 @@ static void _alfont_uncache_glyph_number(ALFONT_FONT *f, int glyph_number) {
   if ((glyph_number < 0) || (glyph_number >= f->face->num_glyphs))
     return;
 
-  if (f->cached_glyphs) {
-    if (f->cached_glyphs[glyph_number].is_cached) {
-      f->cached_glyphs[glyph_number].is_cached = 0;
-      if (f->cached_glyphs[glyph_number].bmp) {
-        free(f->cached_glyphs[glyph_number].bmp);
-        f->cached_glyphs[glyph_number].bmp = NULL;
+  if (f->glyph_pages) {
+    if ((*_alfont_glyph(f, glyph_number)).is_cached) {
+      (*_alfont_glyph(f, glyph_number)).is_cached = 0;
+      if ((*_alfont_glyph(f, glyph_number)).bmp) {
+        free((*_alfont_glyph(f, glyph_number)).bmp);
+        (*_alfont_glyph(f, glyph_number)).bmp = NULL;
       }
-      if (f->cached_glyphs[glyph_number].aabmp) {
-        free(f->cached_glyphs[glyph_number].aabmp);
-        f->cached_glyphs[glyph_number].aabmp = NULL;
+      if ((*_alfont_glyph(f, glyph_number)).aabmp) {
+        free((*_alfont_glyph(f, glyph_number)).aabmp);
+        (*_alfont_glyph(f, glyph_number)).aabmp = NULL;
       }
     }
   }
@@ -235,9 +255,13 @@ static void _alfont_uncache_glyph_number(ALFONT_FONT *f, int glyph_number) {
 
 static void _alfont_delete_glyphs(ALFONT_FONT *f) {
   _alfont_uncache_glyphs(f);
-  if (f->cached_glyphs) {
-    free(f->cached_glyphs);
-    f->cached_glyphs = NULL;
+  if (f->glyph_pages) {
+    int p;
+    for (p = 0; p < f->num_glyph_pages; p++)
+      free(f->glyph_pages[p]);
+    free(f->glyph_pages);
+    f->glyph_pages = NULL;
+    f->num_glyph_pages = 0;
   }
 }
 
@@ -247,16 +271,16 @@ static void _alfont_cache_glyph(ALFONT_FONT *f, int glyph_number) {
     return;
 
   /* if glyph not cached yet */
-  if (!f->cached_glyphs[glyph_number].is_cached) {
+  if (!(*_alfont_glyph(f, glyph_number)).is_cached) {
     FT_Glyph new_glyph;
     /* load the font glyph */
     FT_Load_Glyph(f->face, glyph_number, FT_LOAD_DEFAULT);
     FT_Get_Glyph(f->face->glyph, &new_glyph);
 
     /* ok, this glyph is now cached */
-    f->cached_glyphs[glyph_number].is_cached = 1;
-    f->cached_glyphs[glyph_number].mono_available = 0;
-    f->cached_glyphs[glyph_number].aa_available = 0;
+    (*_alfont_glyph(f, glyph_number)).is_cached = 1;
+    (*_alfont_glyph(f, glyph_number)).mono_available = 0;
+    (*_alfont_glyph(f, glyph_number)).aa_available = 0;
 
     /* render the mono bmp */
     {
@@ -278,24 +302,24 @@ static void _alfont_cache_glyph(ALFONT_FONT *f, int glyph_number) {
       if (ft_bmp->pixel_mode == ft_pixel_mode_mono) {
         int memsize;
 
-        f->cached_glyphs[glyph_number].mono_available = 1;
+        (*_alfont_glyph(f, glyph_number)).mono_available = 1;
 
         /* set width, height, left, top */
-        f->cached_glyphs[glyph_number].width = ft_bmp->width;
-        f->cached_glyphs[glyph_number].height = ft_bmp->rows;
-        f->cached_glyphs[glyph_number].left = bmp_glyph->left;
-        f->cached_glyphs[glyph_number].top = bmp_glyph->top;
+        (*_alfont_glyph(f, glyph_number)).width = ft_bmp->width;
+        (*_alfont_glyph(f, glyph_number)).height = ft_bmp->rows;
+        (*_alfont_glyph(f, glyph_number)).left = bmp_glyph->left;
+        (*_alfont_glyph(f, glyph_number)).top = bmp_glyph->top;
 
         /* allocate bitmap */
         memsize = ft_bmp->width * ft_bmp->rows * sizeof(unsigned char);
         if (memsize > 0)
-          f->cached_glyphs[glyph_number].bmp = malloc(memsize);
+          (*_alfont_glyph(f, glyph_number)).bmp = malloc(memsize);
         else
-          f->cached_glyphs[glyph_number].bmp = NULL;
+          (*_alfont_glyph(f, glyph_number)).bmp = NULL;
 
         /* monochrome drawing */
         if (memsize > 0) {
-          unsigned char *outbmp_p = f->cached_glyphs[glyph_number].bmp;
+          unsigned char *outbmp_p = (*_alfont_glyph(f, glyph_number)).bmp;
           unsigned char *bmp_p;
           int bmp_x, bmp_y, bit;
 
@@ -345,24 +369,24 @@ static void _alfont_cache_glyph(ALFONT_FONT *f, int glyph_number) {
       if (ft_bmp->pixel_mode == ft_pixel_mode_grays) {
         int memsize;
 
-        f->cached_glyphs[glyph_number].aa_available = 1;
+        (*_alfont_glyph(f, glyph_number)).aa_available = 1;
 
         /* set width, height, left, top */
-        f->cached_glyphs[glyph_number].aawidth = ft_bmp->width;
-        f->cached_glyphs[glyph_number].aaheight = ft_bmp->rows;
-        f->cached_glyphs[glyph_number].aaleft = bmp_glyph->left;
-        f->cached_glyphs[glyph_number].aatop = bmp_glyph->top;
+        (*_alfont_glyph(f, glyph_number)).aawidth = ft_bmp->width;
+        (*_alfont_glyph(f, glyph_number)).aaheight = ft_bmp->rows;
+        (*_alfont_glyph(f, glyph_number)).aaleft = bmp_glyph->left;
+        (*_alfont_glyph(f, glyph_number)).aatop = bmp_glyph->top;
 
         /* allocate bitmap */
         memsize = ft_bmp->width * ft_bmp->rows * sizeof(unsigned char);
         if (memsize > 0)
-          f->cached_glyphs[glyph_number].aabmp = malloc(memsize);
+          (*_alfont_glyph(f, glyph_number)).aabmp = malloc(memsize);
         else
-          f->cached_glyphs[glyph_number].aabmp = NULL;
+          (*_alfont_glyph(f, glyph_number)).aabmp = NULL;
 
         /* aa drawing */
         if (memsize > 0) {
-          unsigned char *outbmp_p = f->cached_glyphs[glyph_number].aabmp;
+          unsigned char *outbmp_p = (*_alfont_glyph(f, glyph_number)).aabmp;
           unsigned char *bmp_p;
           int bmp_y;
           unsigned char mul = 256 / ft_bmp->num_grays;
@@ -394,8 +418,8 @@ static void _alfont_cache_glyph(ALFONT_FONT *f, int glyph_number) {
       FT_Done_Glyph(glyph);
     }
 
-	f->cached_glyphs[glyph_number].advancex = f->face->glyph->advance.x >> 6;
-    f->cached_glyphs[glyph_number].advancey = f->face->glyph->advance.y >> 6;
+	(*_alfont_glyph(f, glyph_number)).advancex = f->face->glyph->advance.x >> 6;
+    (*_alfont_glyph(f, glyph_number)).advancey = f->face->glyph->advance.y >> 6;
 
     /* delete the glyph */
     FT_Done_Glyph(new_glyph);
@@ -404,16 +428,12 @@ static void _alfont_cache_glyph(ALFONT_FONT *f, int glyph_number) {
 
 
 static void _alfont_new_cache_glyph(ALFONT_FONT *f) {
-  int i;
-
-  if (!f->cached_glyphs)
-    f->cached_glyphs = malloc(f->face->num_glyphs * sizeof(struct _ALFONT_CACHED_GLYPH));
-
-  for (i = 0; i < f->face->num_glyphs; i++) {
-    f->cached_glyphs[i].is_cached = 0;
-    f->cached_glyphs[i].bmp = NULL;
-    f->cached_glyphs[i].aabmp = NULL;
+  if (!f->glyph_pages) {
+    f->num_glyph_pages = (f->face->num_glyphs + ALFONT_GLYPH_PAGE - 1) / ALFONT_GLYPH_PAGE;
+    f->glyph_pages = calloc(f->num_glyph_pages > 0 ? f->num_glyph_pages : 1, sizeof(struct _ALFONT_CACHED_GLYPH *));
   }
+  else
+    _alfont_uncache_glyphs(f);
 }
 
 static void _alfont_calculate_max_cbox(ALFONT_FONT *f) {
@@ -629,7 +649,7 @@ ALFONT_FONT *alfont_load_font(const char *filepathname) {
 
   /* clear the struct */
   memset(font, 0, sizeof(ALFONT_FONT));
-  font->cached_glyphs = NULL;
+  font->glyph_pages = NULL;
 
   /* we are loading from file, no mem buffer needed */
   font->data = NULL;
@@ -757,7 +777,7 @@ ALFONT_FONT *alfont_load_font_from_mem(const char *data, int data_len) {
 
   /* clear the struct */
   memset(font, 0, sizeof(ALFONT_FONT));
-  font->cached_glyphs = NULL;
+  font->glyph_pages = NULL;
 
   /* copy user data to internal buffer */
   font->data = new_data;
@@ -1192,9 +1212,9 @@ void alfont_textout_aa_ex(BITMAP *bmp, ALFONT_FONT *f, const char *s, int x, int
 
 	  /* cache the glyph */
 	  _alfont_cache_glyph(f, glyph_index_tmp);
-	  cglyph_tmp = f->cached_glyphs[glyph_index_tmp];
-	  if (max_advancex < f->cached_glyphs[glyph_index_tmp].advancex)
-		  max_advancex = f->cached_glyphs[glyph_index_tmp].advancex;
+	  cglyph_tmp = (*_alfont_glyph(f, glyph_index_tmp));
+	  if (max_advancex < (*_alfont_glyph(f, glyph_index_tmp)).advancex)
+		  max_advancex = (*_alfont_glyph(f, glyph_index_tmp)).advancex;
 
 	  /* advance */
 	  if (cglyph_tmp.advancex)
@@ -1235,9 +1255,9 @@ void alfont_textout_aa_ex(BITMAP *bmp, ALFONT_FONT *f, const char *s, int x, int
 	/* cache the glyph */
 	_alfont_cache_glyph(f, glyph_index);
 	if (f->fixed_width == TRUE)
-		f->cached_glyphs[glyph_index].advancex = max_advancex;
+		(*_alfont_glyph(f, glyph_index)).advancex = max_advancex;
 
-	cglyph = f->cached_glyphs[glyph_index];
+	cglyph = (*_alfont_glyph(f, glyph_index));
 
 	/* calculate drawing coords */
 	real_x = x + cglyph.aaleft;
@@ -2341,9 +2361,9 @@ void alfont_textout_ex(BITMAP *bmp, ALFONT_FONT *f, const char *s, int x, int y,
 
 	  /* cache the glyph */
 	  _alfont_cache_glyph(f, glyph_index_tmp);
-	  cglyph_tmp = f->cached_glyphs[glyph_index_tmp];
-	  if (max_advancex < f->cached_glyphs[glyph_index_tmp].advancex)
-		  max_advancex = f->cached_glyphs[glyph_index_tmp].advancex;
+	  cglyph_tmp = (*_alfont_glyph(f, glyph_index_tmp));
+	  if (max_advancex < (*_alfont_glyph(f, glyph_index_tmp)).advancex)
+		  max_advancex = (*_alfont_glyph(f, glyph_index_tmp)).advancex;
 
 	  /* advance */
 	  if (cglyph_tmp.advancex)
@@ -2383,9 +2403,9 @@ void alfont_textout_ex(BITMAP *bmp, ALFONT_FONT *f, const char *s, int x, int y,
 	/* cache the glyph */
 	_alfont_cache_glyph(f, glyph_index);
 	if (f->fixed_width == TRUE)
-		f->cached_glyphs[glyph_index].advancex = max_advancex;
+		(*_alfont_glyph(f, glyph_index)).advancex = max_advancex;
 
-	cglyph = f->cached_glyphs[glyph_index];
+	cglyph = (*_alfont_glyph(f, glyph_index));
 
 	/* calculate drawing coords */
 	real_x = x + cglyph.left;
@@ -3173,8 +3193,8 @@ int alfont_text_length(ALFONT_FONT *f, const char *str) {
 
 	  /* cache the glyph */
 	  _alfont_cache_glyph(f, glyph_index_tmp);
-	  if (max_advancex < f->cached_glyphs[glyph_index_tmp].advancex)
-		  max_advancex = f->cached_glyphs[glyph_index_tmp].advancex;
+	  if (max_advancex < (*_alfont_glyph(f, glyph_index_tmp)).advancex)
+		  max_advancex = (*_alfont_glyph(f, glyph_index_tmp)).advancex;
     }
   }
 
@@ -3211,16 +3231,16 @@ int alfont_text_length(ALFONT_FONT *f, const char *str) {
 	/* cache */
 	_alfont_cache_glyph(f, glyph_index);
 	if (f->fixed_width == TRUE)
-		f->cached_glyphs[glyph_index].advancex = max_advancex;
+		(*_alfont_glyph(f, glyph_index)).advancex = max_advancex;
 
 	/* advance */
-	if (f->cached_glyphs[glyph_index].advancex)
-		total_length += f->cached_glyphs[glyph_index].advancex + f->ch_spacing;
+	if ((*_alfont_glyph(f, glyph_index)).advancex)
+		total_length += (*_alfont_glyph(f, glyph_index)).advancex + f->ch_spacing;
   }
 
   if ((f->style==1)||(f->style==3)) {
-	if (f->cached_glyphs[last_glyph_index].advancex)
-	  total_length += (f->outline_right+1) + (f->cached_glyphs[last_glyph_index].advancex/2);
+	if ((*_alfont_glyph(f, last_glyph_index)).advancex)
+	  total_length += (f->outline_right+1) + ((*_alfont_glyph(f, last_glyph_index)).advancex/2);
   }
 
   if ((f->type==1)||(f->type==2)) {
@@ -3302,12 +3322,12 @@ int alfont_char_length(ALFONT_FONT *f, int character) {
   _alfont_cache_glyph(f, glyph_index);
 
   /* advance */
-  if (f->cached_glyphs[glyph_index].advancex)
-    total_length += f->cached_glyphs[glyph_index].advancex + f->ch_spacing;
+  if ((*_alfont_glyph(f, glyph_index)).advancex)
+    total_length += (*_alfont_glyph(f, glyph_index)).advancex + f->ch_spacing;
 
   if ((f->style==1)||(f->style==3)) {
-	if (f->cached_glyphs[last_glyph_index].advancex)
-	  total_length += (f->outline_right+1) + (f->cached_glyphs[last_glyph_index].advancex/2);
+	if ((*_alfont_glyph(f, last_glyph_index)).advancex)
+	  total_length += (f->outline_right+1) + ((*_alfont_glyph(f, last_glyph_index)).advancex/2);
   }
 
   #ifndef ALFONT_DOS

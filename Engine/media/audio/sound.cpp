@@ -70,6 +70,9 @@ private:
 // anything larger will be streamed
 static size_t MaxLoadAtOnce = DEFAULT_SOUNDLOADATONCE_KB;
 static SoundCache SndCache;
+#if AGS_PLATFORM_OS_PSP
+extern "C" unsigned psp_sound_cache_kb(void) { return (unsigned)(SndCache.GetCacheSize() / 1024); }
+#endif
 
 void soundcache_set_rules(size_t max_loadatonce, size_t max_cachesize)
 {

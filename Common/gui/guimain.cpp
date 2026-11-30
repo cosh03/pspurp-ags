@@ -372,6 +372,16 @@ void GUIMain::DrawWithControls(Bitmap *ds)
     DrawControls(ds);
 }
 
+void GUIMain::DrawWithControlsPartial(Bitmap *ds, const Rect &area)
+{
+    _drawLimit = area;
+    ds->SetClip(area);
+    DrawSelf(ds);
+    DrawControls(ds);
+    _drawLimit = Rect();
+    ds->ResetClip();
+}
+
 void GUIMain::DrawControls(Bitmap *ds)
 {
     if (GUI::ShouldSkipControls(this))
@@ -393,8 +403,19 @@ void GUIMain::DrawControls(Bitmap *ds)
         if (obj_size.IsNull())
             continue;
 
+        // partial redraw (DrawWithControlsPartial): only controls inside the area, clipped to it
+        const bool limited = !_drawLimit.IsEmpty();
+        if (limited)
+        {
+            const Rect rc = objToDraw->CalcGraphicRect(false);
+            const Rect obj_area = RectWH(objToDraw->GetX() + rc.Left, objToDraw->GetY() + rc.Top, rc.GetWidth(), rc.GetHeight());
+            if (!AreRectsIntersecting(obj_area, _drawLimit))
+                continue;
+        }
         if (GUI::Options.ClipControls && objToDraw->IsContentClipped())
-            ds->SetClip(objToDraw->GetRect());
+            ds->SetClip(limited ? ClampToRect(_drawLimit, objToDraw->GetRect()) : objToDraw->GetRect());
+        else if (limited)
+            ds->SetClip(_drawLimit);
         else
             ds->ResetClip();
 
@@ -406,7 +427,10 @@ void GUIMain::DrawControls(Bitmap *ds)
         {
             objToDraw->Draw(ds, objx, objy);
             // Reset clip, in case control does temporary surface clipping
-            ds->ResetClip();
+            if (limited)
+                ds->SetClip(_drawLimit);
+            else
+                ds->ResetClip();
         }
         else
         {

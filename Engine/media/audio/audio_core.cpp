@@ -192,6 +192,7 @@ std::vector<PcmEntry> pcm_cache;
 size_t pcm_bytes;
 unsigned pcm_clock;
 }
+extern "C" unsigned psp_pcm_cache_kb(void) { return (unsigned)(pcm_bytes / 1024); }
 
 static uint64_t pcm_key(const std::vector<uint8_t> &d)
 {

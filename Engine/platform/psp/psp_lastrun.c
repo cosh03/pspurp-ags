@@ -190,3 +190,4 @@ unsigned lr_measure_heap_kb(void) {
 	return lr_heap_kb;
 }
 unsigned lr_heap_kb_value(void) { return lr_heap_kb; }
+void lr_set_heap_kb(unsigned kb) { lr_heap_kb = kb; }

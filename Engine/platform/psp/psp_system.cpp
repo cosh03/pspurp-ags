@@ -33,6 +33,7 @@ extern "C" {
 #include <pwd.h>
 
 extern int displayed_room; // engine global (C++ linkage), for the stats / event lines
+void psp_mem_breakdown(char *out, int size); // ac/draw.cpp
 
 PSP_MODULE_INFO("PSPURP AGS", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -84,13 +85,14 @@ void psp_log(const char *text)
     sceIoClose(fd);
 }
 
+static unsigned reserved_kb; // test builds (psp_reserve_kb), not counted as used
 unsigned psp_heap_used_kb(void)
 {
     // newlib's count holds the whole big-block region; count only what is used in it
     struct mallinfo mi = mallinfo();
     unsigned big_used, big_size, big_largest, big_fb;
     psp_bigalloc_stats(&big_used, &big_size, &big_largest, &big_fb);
-    return (unsigned)(mi.uordblks / 1024) - big_size + big_used;
+    return (unsigned)(mi.uordblks / 1024) - big_size + big_used - reserved_kb;
 }
 unsigned psp_heap_total_kb(void) { return lr_heap_kb_value(); }
 void psp_milestone(const char *name)
@@ -226,6 +228,7 @@ static void dir_of(char *out, size_t n, const char *path)
 } // extern "C"
 // operator new failure: log the size, the heap state and the caller (symbolize with psp-addr2line)
 #include <new>
+static void (*oom_breakdown)(const char *); // set once the engine is up (memory by category)
 static void *psp_new_fail(size_t n, void *caller)
 {
     static char b[200];
@@ -234,6 +237,8 @@ static void *psp_new_fail(size_t n, void *caller)
         (unsigned)n, (unsigned)(mi.uordblks / 1024), lr_heap_kb_value(), caller);
     lr_line("error", b);
     psp_log(b);
+    if (oom_breakdown)
+        oom_breakdown("oom");
     throw std::bad_alloc();
 }
 static void (*memory_release)(void);
@@ -339,8 +344,6 @@ void psp_system_init(int *argc, char ***argv)
     pspSdkDisableFPUExceptions();
     lr_measure_heap_kb();
     main_thread_id = sceKernelGetThreadId();
-    // big blocks (sprites, textures, big vectors) get their own region: 60% of the heap, at most 26 MB
-    const unsigned big_kb = psp_bigalloc_init(std::min(lr_heap_kb_value() * 3u / 5u, 26u * 1024u));
     std::set_terminate(terminate_handler);
     int ac = *argc;
     char **av = *argv;
@@ -355,6 +358,26 @@ void psp_system_init(int *argc, char ***argv)
     size_t gl = strlen(game_dir);
     while (gl > 1 && game_dir[gl - 1] == '/' && game_dir[gl - 2] != ':') game_dir[--gl] = 0;
     chdir(game_dir);
+    // test builds: a file psp_reserve_kb in the game folder holds that much heap back, to give PPSSPP the
+    // hardware's smaller heap (PSP Street with PRO CFW: ~5 MB less than PPSSPP's PSP-2000 model)
+    {
+        char rp[320];
+        snprintf(rp, sizeof rp, "%s/psp_reserve_kb", game_dir);
+        SceUID fd = sceIoOpen(rp, PSP_O_RDONLY, 0);
+        if (fd >= 0) {
+            char nb[16] = {0};
+            sceIoRead(fd, nb, sizeof nb - 1);
+            sceIoClose(fd);
+            const unsigned kb = (unsigned)atoi(nb);
+            const unsigned before = (unsigned)(mallinfo().uordblks / 1024);
+            if (kb > 0 && kb < lr_heap_kb_value() && malloc((size_t)kb * 1024u)) {
+                lr_set_heap_kb(lr_heap_kb_value() - kb);
+                reserved_kb = (unsigned)(mallinfo().uordblks / 1024) - before;
+            }
+        }
+    }
+    // big blocks (sprites, textures, big vectors) get their own region: 60% of the heap, at most 26 MB
+    const unsigned big_kb = psp_bigalloc_init(std::min(lr_heap_kb_value() * 3u / 5u, 26u * 1024u));
 
     char lp[320];
     snprintf(lp, sizeof lp, "%s/lastrun.log", game_dir);
@@ -443,15 +466,30 @@ static void hitch_sample(unsigned dt)
     hc_total++;
 }
 
+static void log_mem_breakdown(const char *when)
+{
+    static char b[400];
+    psp_mem_breakdown(b, sizeof b);
+    unsigned big_used, big_size, big_largest, big_fb;
+    psp_bigalloc_stats(&big_used, &big_size, &big_largest, &big_fb);
+    lr_printf("mem", "%s room=%d heap_used_kb=%u big=%u/%u maxblk=%u %s", when, displayed_room, psp_heap_used_kb(),
+        big_used, big_size, big_largest, b);
+}
+
 void psp_frame_tick(void)
 {
     frames++;
+    {
+        static int last_room = -1000;
+        if (displayed_room != last_room) { last_room = displayed_room; log_mem_breakdown("room"); }
+    }
     const unsigned now32 = sceKernelGetSystemTimeLow();
     if (last_tick && now32 - last_tick > worst_us) worst_us = now32 - last_tick;
     if (last_tick) hitch_sample(now32 - last_tick);
     last_tick = now32;
     SceUInt64 now = sceKernelGetSystemTimeWide();
     if (!stat_t0) {
+        oom_breakdown = log_mem_breakdown;
         stat_t0 = now; lr_milestone("first_frame");
         for (int i = 0; i < PSP_PROF_N; i++) psp_prof_us[i] = 0;
         return;

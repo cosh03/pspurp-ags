@@ -38,6 +38,8 @@ enum { PSP_SCREEN_NEAREST = 0, PSP_SCREEN_SHARP, PSP_SCREEN_PIXEL, PSP_SCREEN_MO
 extern int psp_screen_mode;
 // a short text in the top-left corner for 2 s, drawn by the GE above the game
 void psp_screen_overlay(const char *text);
+// update only a rectangle of a texture from its bitmap
+void psp_update_ddb_rect(IDriverDependantBitmap *ddb, const Common::Bitmap *bitmap, const Rect &area, bool has_alpha);
 
 using Common::Bitmap;
 using Common::String;
@@ -259,7 +261,10 @@ private:
                        const glm::mat4 &projection, const glm::mat4 &matGlobal,
                        const SpriteColorTransform &color, const Size &rend_sz);
     void BindTile(PSPTextureTile *tile);
-    void UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *bitmap, bool has_alpha, bool opaque);
+public:
+    void UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *bitmap, bool has_alpha, bool opaque,
+        const Rect *area = nullptr);
+private:
     void UpdateClut();
 
     // VRAM: two 480x272 16-bit frame buffers, then a heap for render targets and the texture cache

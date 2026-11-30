@@ -209,6 +209,9 @@ public:
     bool    BringControlToFront(int index);
     void    DrawSelf(Bitmap *ds);
     void    DrawWithControls(Bitmap *ds);
+    // Redraws only the given area of an already drawn GUI surface (the caller makes sure every control
+    // touching the area lies fully inside it)
+    void    DrawWithControlsPartial(Bitmap *ds, const Rect &area);
     void    DrawControls(Bitmap *ds);
     // Polls GUI state, providing current cursor (mouse) coordinates.
     // If GUI has focus, then it will trigger OnEnter events for controls.
@@ -274,6 +277,7 @@ private:
                                 // and text color in text windows)
     int     _padding = TEXTWINDOW_PADDING_DEFAULT; // padding surrounding a GUI text window
     GUIPopupStyle _popupStyle = kGUIPopupNormal; // GUI popup behavior
+    Rect    _drawLimit; // DrawWithControlsPartial area (empty: none)
     int     _popupAtMouseY = -1; // popup when mousey < this
     int     _transparency = 0;  // "incorrect" alpha (in legacy 255-range units)
     int     _zOrder = 0;

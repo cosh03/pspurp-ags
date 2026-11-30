@@ -1246,6 +1246,10 @@ void UpdateGameOnce(bool do_controls, IDriverDependantBitmap *extra_ddb, int ext
 {
 #if AGS_PLATFORM_OS_PSP
     struct FrameProf { unsigned t0 = psp_prof_now(); ~FrameProf() { psp_prof_add(PSP_PROF_FRAME, t0); } } frame_prof;
+    {
+        static unsigned n;
+        if ((n++ & 31) == 0) psp_adjust_sprite_cache(); // between frames, never while rendering
+    }
 #endif
     set_our_eip(1000);
 

@@ -94,18 +94,24 @@ struct GeVertexC
 
 // 64-byte aligned buffers on top of malloc (newlib's memalign fragments the PSP heap badly:
 // it left the heap unable to serve 256 KB with 33 MB free)
+static size_t tex_ram_bytes; // texture data in RAM (memory breakdown)
 static uint8_t *tex_alloc(size_t n)
 {
     uint8_t *raw = (uint8_t *)malloc(n + 64);
     if (!raw) return nullptr;
     uint8_t *p = (uint8_t *)(((uintptr_t)raw + 64) & ~(uintptr_t)63);
     ((uint8_t **)p)[-1] = raw;
+    ((size_t *)p)[-2] = n;
+    tex_ram_bytes += n;
     return p;
 }
 static void tex_free(uint8_t *p)
 {
-    if (p) free(((uint8_t **)p)[-1]);
+    if (!p) return;
+    tex_ram_bytes -= ((size_t *)p)[-2];
+    free(((uint8_t **)p)[-1]);
 }
+extern "C" unsigned psp_tex_ram_kb(void) { return (unsigned)(tex_ram_bytes / 1024); }
 
 static bool ge_dump; // one frame dumped into agsdebug.log (debug builds with a "debuglog" file)
 static inline int bpp_of(int psm) { return psm == GU_PSM_T8 ? 1 : (psm == GU_PSM_8888 ? 4 : 2); }
@@ -350,8 +356,10 @@ PSPGraphicsDriver::~PSPGraphicsDriver()
     PSPGraphicsDriver::UnInit();
 }
 
+extern PSPGraphicsDriver *psp_driver_instance;
 void PSPGraphicsDriver::InitGe()
 {
+    psp_driver_instance = this;
     if (_geReady) return;
     vram_reset();
     _drawFbp = 0;
@@ -673,43 +681,55 @@ Texture *PSPGraphicsDriver::CreateTexture(int width, int height, int color_depth
     return txdata;
 }
 
-void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *bitmap, bool has_alpha, bool opaque)
+void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *bitmap, bool has_alpha, bool opaque,
+    const Rect *area)
 {
     struct UploadProf { unsigned t0 = psp_prof_now(); ~UploadProf() { psp_prof_add(PSP_PROF_UPLOAD, t0); } } prof;
     const int w = std::min(tile->width, bitmap->GetWidth());
     const int h = std::min(tile->height, bitmap->GetHeight());
     const int depth = bitmap->GetColorDepth();
     if (!tile->data) return;
+    // the part to convert (whole bitmap, or a dirty rectangle; even-aligned for half-size textures)
+    int x0 = 0, y0 = 0, x1 = w, y1 = h;
+    if (area)
+    {
+        x0 = std::max(0, area->Left); y0 = std::max(0, area->Top);
+        x1 = std::min(w, area->Right + 1); y1 = std::min(h, area->Bottom + 1);
+        if (tile->reduce > 1) { x0 &= ~1; y0 &= ~1; x1 = std::min(w, (x1 + 1) & ~1); y1 = std::min(h, (y1 + 1) & ~1); }
+        if (x0 >= x1 || y0 >= y1) return;
+    }
     if (depth == 8)
     {
         tile->psm = GU_PSM_T8;
-        for (int y = 0; y < h; ++y)
-            memcpy(tile->data + y * tile->stride, bitmap->GetScanLine(y), w);
+        for (int y = y0; y < y1; ++y)
+            memcpy(tile->data + y * tile->stride + x0, bitmap->GetScanLine(y) + x0, x1 - x0);
     }
     else
     {
         tile->psm = depth == 16 ? (opaque ? GU_PSM_5650 : GU_PSM_5551) :
             (opaque ? GU_PSM_5650 : (has_alpha ? GU_PSM_4444 : GU_PSM_5551));
+        const int bpp = depth / 8;
         if (tile->reduce == 1)
         {
-            for (int y = 0; y < h; ++y)
-                convert_row(bitmap->GetScanLine(y), (uint16_t *)(tile->data + y * tile->stride * 2), w, depth, opaque, has_alpha);
+            for (int y = y0; y < y1; ++y)
+                convert_row(bitmap->GetScanLine(y) + x0 * bpp, (uint16_t *)(tile->data + y * tile->stride * 2) + x0,
+                    x1 - x0, depth, opaque, has_alpha);
         }
         else
         {
             // half size: convert two rows, then average each 2x2 block
+            const int cw = x1 - x0;
             static std::vector<uint16_t> rows;
-            rows.resize((size_t)w * 2);
-            uint16_t *ra = rows.data(), *rb = rows.data() + w;
-            const int w1 = (w + 1) / 2, h1 = (h + 1) / 2;
-            for (int y = 0; y < h1; ++y)
+            rows.resize((size_t)cw * 2);
+            uint16_t *ra = rows.data(), *rb = rows.data() + cw;
+            for (int y = y0 / 2; y < (y1 + 1) / 2; ++y)
             {
-                convert_row(bitmap->GetScanLine(2 * y), ra, w, depth, opaque, has_alpha);
-                convert_row(bitmap->GetScanLine(std::min(2 * y + 1, h - 1)), rb, w, depth, opaque, has_alpha);
-                uint16_t *dst = (uint16_t *)(tile->data + y * tile->stride * 2);
-                for (int x = 0; x < w1; ++x)
+                convert_row(bitmap->GetScanLine(2 * y) + x0 * bpp, ra, cw, depth, opaque, has_alpha);
+                convert_row(bitmap->GetScanLine(std::min(2 * y + 1, h - 1)) + x0 * bpp, rb, cw, depth, opaque, has_alpha);
+                uint16_t *dst = (uint16_t *)(tile->data + y * tile->stride * 2) + x0 / 2;
+                for (int x = 0; x < (cw + 1) / 2; ++x)
                 {
-                    const int xa = 2 * x, xb = std::min(2 * x + 1, w - 1);
+                    const int xa = 2 * x, xb = std::min(2 * x + 1, cw - 1);
                     const uint16_t p[4] = { ra[xa], ra[xb], rb[xa], rb[xb] };
                     dst[x] = avg4(tile->psm, p);
                 }
@@ -720,6 +740,21 @@ void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *
         sceKernelDcacheWritebackRange(tile->data, tile->memSize());
     tile->dirty = true;
     tile->mip1Dirty = true;
+}
+
+// PSP: update only a rectangle of a texture from its bitmap (GUI controls that changed)
+PSPGraphicsDriver *psp_driver_instance;
+void psp_update_ddb_rect(IDriverDependantBitmap *ddb, const Bitmap *bitmap, const Rect &area, bool has_alpha)
+{
+    auto *drv = psp_driver_instance;
+    PSPBitmap *target = (PSPBitmap*)ddb;
+    auto *tx = target ? reinterpret_cast<PSPTexture*>(target->GetTexture()) : nullptr;
+    if (!drv || !tx || bitmap->GetColorDepth() != tx->Res.ColorDepth ||
+        tx->Res.Width != bitmap->GetWidth() || tx->Res.Height != bitmap->GetHeight())
+        return;
+    for (size_t i = 0; i < tx->_numTiles; ++i)
+        drv->UpdateTextureRegion(&tx->_tiles[i], bitmap, has_alpha, target->IsOpaque(), &area);
+    target->SetHasAlpha(has_alpha);
 }
 
 void PSPGraphicsDriver::UpdateDDBFromBitmap(IDriverDependantBitmap *ddb, const Bitmap *bitmap, bool has_alpha)

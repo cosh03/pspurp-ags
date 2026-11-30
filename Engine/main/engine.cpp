@@ -601,6 +601,9 @@ void show_preload()
     }
 }
 
+#if AGS_PLATFORM_OS_PSP
+unsigned psp_sprite_cache_base_kb; // see psp_adjust_sprite_cache (ac/draw.cpp)
+#endif
 HError engine_init_sprites()
 {
     spriteset.Reset();
@@ -648,6 +651,7 @@ HError engine_init_sprites()
         if (usetup.SpriteCacheSize > 0 && (unsigned)usetup.SpriteCacheSize != 4u * 1024u)
             cache_kb = usetup.SpriteCacheSize; // set by the game's psp.cfg
         usetup.SpriteCacheSize = cache_kb;
+        psp_sprite_cache_base_kb = cache_kb;
         lr_printf("mem", "heap_free_kb=%u sprite_cache_kb=%u", free_kb, cache_kb);
         psp_prof_set_objects_info([](unsigned *alive, unsigned *slots) {
             *alive = (unsigned)pool.GetObjectCount();

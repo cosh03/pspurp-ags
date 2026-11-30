@@ -26,6 +26,7 @@ int lr_has_error(void);                              /* 1 once an error= record 
 /* libc heap size in KB (measured once, before other threads start), and the stored value */
 unsigned lr_measure_heap_kb(void);
 unsigned lr_heap_kb_value(void);
+void lr_set_heap_kb(unsigned kb);                  /* test builds: pretend a smaller heap */
 /* seconds since lr_start, in tenths */
 unsigned lr_tenths(void);
 #ifdef __cplusplus

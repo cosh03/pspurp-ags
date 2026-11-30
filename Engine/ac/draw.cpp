@@ -27,6 +27,10 @@
 #include "ac/characterinfo.h"
 #include "ac/display.h"
 #include "ac/draw.h"
+#if AGS_PLATFORM_OS_PSP
+#include "gfx/ali3dpsp.h"
+#endif
+#include "platform/psp/psp_bigalloc.h"
 #include "ac/draw_software.h"
 #include "ac/game.h"
 #include "ac/gamesetup.h"
@@ -1359,6 +1363,51 @@ static IDriverDependantBitmap *psp_bg_tex_get(int frame, Bitmap *img)
 }
 #endif
 
+#if AGS_PLATFORM_OS_PSP
+extern "C" unsigned psp_tex_ram_kb(void);
+extern "C" unsigned psp_sound_cache_kb(void);
+extern "C" unsigned psp_pcm_cache_kb(void);
+// The sprite cache's limit follows what the room and GUIs leave of the big-block region (psp_bigalloc.c):
+// a 1280x720 room with 4 background frames and its masks takes ~11 MB there, and a cache sized for an empty
+// region filled it, so a full-screen sprite load found no 1.8 MB block. Called between frames.
+extern unsigned psp_sprite_cache_base_kb; // engine.cpp: the size chosen at startup
+void psp_adjust_sprite_cache()
+{
+    unsigned big_used, big_size, big_largest, big_fb;
+    psp_bigalloc_stats(&big_used, &big_size, &big_largest, &big_fb);
+    if (!big_size || !psp_sprite_cache_base_kb)
+        return;
+    auto bmp_kb = [](const Bitmap *b) -> unsigned { return b ? (unsigned)((size_t)b->GetWidth() * b->GetHeight() * b->GetBPP() / 1024) : 0; };
+    unsigned fixed_kb = psp_tex_ram_kb();
+    for (const auto &b : thisroom.BgImages) fixed_kb += bmp_kb(b.get());
+    fixed_kb += bmp_kb(thisroom.HotspotMask.get()) + bmp_kb(thisroom.RegionMask.get()) +
+        bmp_kb(thisroom.WalkAreaMask.get()) + bmp_kb(thisroom.WalkBehindMask.get());
+    for (const auto &g : guibg) fixed_kb += bmp_kb(g.Bmp.get());
+    const unsigned headroom_kb = 5 * 1024; // full-screen loads, screen copies, path finding
+    unsigned cap = big_size > fixed_kb + headroom_kb ? big_size - fixed_kb - headroom_kb : 0;
+    cap = std::max(2048u, std::min(cap, psp_sprite_cache_base_kb));
+    if ((size_t)cap * 1024 != spriteset.GetMaxCacheSize())
+        spriteset.SetMaxCacheSize((size_t)cap * 1024);
+}
+
+// memory by category (KB), for lastrun.log at room changes and out-of-memory errors
+void psp_mem_breakdown(char *out, int size)
+{
+    auto bmp_kb = [](const Bitmap *b) -> unsigned { return b ? (unsigned)((size_t)b->GetWidth() * b->GetHeight() * b->GetBPP() / 1024) : 0; };
+    unsigned room_bg = 0, room_masks = 0, gui = 0, bgtex = 0;
+    for (const auto &b : thisroom.BgImages) room_bg += bmp_kb(b.get());
+    room_masks = bmp_kb(thisroom.HotspotMask.get()) + bmp_kb(thisroom.RegionMask.get()) +
+        bmp_kb(thisroom.WalkAreaMask.get()) + bmp_kb(thisroom.WalkBehindMask.get());
+    for (const auto &g : guibg) gui += bmp_kb(g.Bmp.get());
+    for (const auto &g : guiobjbg) gui += bmp_kb(g.Bmp.get());
+    for (const auto &t : psp_bg_tex) bgtex += (unsigned)(t.bytes / 1024);
+    snprintf(out, size, "sprite_cache=%u room_bg=%u room_masks=%u gui_surfaces=%u textures_ram=%u (room_bg_tex~%u) "
+        "sound_cache=%u pcm_cache=%u",
+        (unsigned)(spriteset.GetCacheSize() / 1024), room_bg, room_masks, gui, psp_tex_ram_kb(), bgtex,
+        psp_sound_cache_kb(), psp_pcm_cache_kb());
+}
+#endif
+
 void mark_current_background_dirty()
 {
     current_background_is_dirty = true;
@@ -2682,6 +2731,78 @@ static void draw_gui_controls_batch(int gui_id)
     gfxDriver->EndSpriteBatch();
 }
 
+#if AGS_PLATFORM_OS_PSP
+// GUIs are composed in software on the PSP; when only some controls changed (a button's hover image), redraw
+// just their area of the GUI surface and update just that part of its texture. A full redraw of a 1280x720
+// menu GUI and its texture took over 100 ms on the hardware for every hover change.
+static std::vector<std::vector<Rect>> psp_gui_ctrl_rects; // last drawn area of each control, per GUI
+
+static Rect psp_ctrl_area(GUIObject *obj)
+{
+    const Rect rc = obj->CalcGraphicRect(false);
+    return RectWH(obj->GetX() + rc.Left, obj->GetY() + rc.Top, rc.GetWidth(), rc.GetHeight());
+}
+
+static void psp_gui_remember_rects(GUIMain &gui, int index)
+{
+    if ((int)psp_gui_ctrl_rects.size() <= index) psp_gui_ctrl_rects.resize(index + 1);
+    auto &rects = psp_gui_ctrl_rects[index];
+    rects.resize(gui.GetControlCount());
+    for (int i = 0; i < gui.GetControlCount(); ++i)
+    {
+        GUIObject *obj = gui.GetControl(i);
+        rects[i] = (GUI::IsGUIVisible(obj) && !obj->GetSize().IsNull()) ? psp_ctrl_area(obj) : Rect();
+        obj->ClearChanged(); // drawn: the next partial redraw only covers controls that change after this
+    }
+}
+
+static bool psp_gui_partial_redraw(GUIMain &gui, int index, ObjTexture &gbg)
+{
+    if (!gbg.Bmp || !gbg.Ddb || gbg.Bmp->GetWidth() != gui.GetWidth() || gbg.Bmp->GetHeight() != gui.GetHeight())
+        return false;
+    if (gui.HasAlphaChannel() && (game.options[OPT_NEWGUIALPHA] == kGuiAlphaRender_Legacy))
+        return false;
+    if ((int)psp_gui_ctrl_rects.size() <= index || (int)psp_gui_ctrl_rects[index].size() != gui.GetControlCount())
+        return false;
+    const auto &last = psp_gui_ctrl_rects[index];
+    Rect area;
+    auto add = [&area](const Rect &r) {
+        if (r.IsEmpty()) return;
+        area = area.IsEmpty() ? r : Rect(std::min(area.Left, r.Left), std::min(area.Top, r.Top),
+            std::max(area.Right, r.Right), std::max(area.Bottom, r.Bottom));
+    };
+    for (int i = 0; i < gui.GetControlCount(); ++i)
+    {
+        GUIObject *obj = gui.GetControl(i);
+        if (!obj->HasChanged()) continue;
+        add(last[i]);
+        if (GUI::IsGUIVisible(obj) && !obj->GetSize().IsNull()) add(psp_ctrl_area(obj));
+    }
+    if (area.IsEmpty())
+        return false;
+    // every control touching the area must lie fully inside it (so nothing is drawn twice outside it)
+    for (bool grown = true; grown; )
+    {
+        grown = false;
+        for (int i = 0; i < gui.GetControlCount(); ++i)
+        {
+            GUIObject *obj = gui.GetControl(i);
+            if (!GUI::IsGUIVisible(obj) || obj->GetSize().IsNull()) continue;
+            const Rect r = psp_ctrl_area(obj);
+            if (AreRectsIntersecting(r, area) && !IsRectInsideRect(area, r)) { add(r); grown = true; }
+        }
+    }
+    area = ClampToRect(RectWH(0, 0, gui.GetWidth(), gui.GetHeight()), area);
+    if (area.IsEmpty() || (int64_t)area.GetWidth() * area.GetHeight() * 2 > (int64_t)gui.GetWidth() * gui.GetHeight())
+        return false; // more than half of the GUI: a full redraw is as cheap
+    gbg.Bmp->SetSupportAlphaInColors(game.HasAlphaInDrawingOps());
+    gui.DrawWithControlsPartial(gbg.Bmp.get(), area);
+    AGS::Engine::PSPGE::psp_update_ddb_rect(gbg.Ddb, gbg.Bmp.get(), area, gui.HasAlphaChannel());
+    psp_gui_remember_rects(gui, index);
+    return true;
+}
+#endif
+
 // Draw GUI and overlays of all kinds, anything outside the room space
 void draw_gui_and_overlays()
 {
@@ -2729,6 +2850,14 @@ void draw_gui_and_overlays()
                 eip_guinum = index;
                 set_our_eip(372);
                 const bool draw_with_controls = !draw_controls_as_textures;
+#if AGS_PLATFORM_OS_PSP
+                if (!gui.HasChanged() && draw_with_controls && gui.HasControlsChanged() &&
+                    psp_gui_partial_redraw(gui, index, guibg[index]))
+                {
+                    gui.ClearChanged();
+                    continue;
+                }
+#endif
                 if (gui.HasChanged() || (draw_with_controls && gui.HasControlsChanged()))
                 {
                     auto &gbg = guibg[index];
@@ -2753,6 +2882,9 @@ void draw_gui_and_overlays()
                         }
                     }
                     sync_object_texture(gbg, is_alpha);
+#if AGS_PLATFORM_OS_PSP
+                    psp_gui_remember_rects(gui, index);
+#endif
 #if (AGS_PLATFORM_DEBUG)
                     gbg.Ddb->SetTag(String::FromFormat("GUI%d:%s", gui.GetID(), gui.GetName().GetCStr()));
 #endif
