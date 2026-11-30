@@ -73,6 +73,9 @@ void AGSPSP::ReadConfiguration(ConfigTree &cfg)
     extern int override_start_room;
     if (CfgReadInt(cfg, "misc", "psp_test_room", 0) > 0)
         override_start_room = CfgReadInt(cfg, "misc", "psp_test_room", 0);
+    // test builds: [misc] psp_test_rooms=2,1,4 changes room every 8 s, in that order, over and over
+    extern String psp_test_rooms;
+    psp_test_rooms = CfgReadString(cfg, "misc", "psp_test_rooms");
     // Ogg Vorbis decoder: SDL_sound's stb_vorbis (default, correct on hardware) or Tremor with [sound] vorbis=tremor
     // (played wrongly on the real PSP with d6232f1; fine in PPSSPP)
     psp_vorbis_use_stb = CfgReadString(cfg, "sound", "vorbis").CompareNoCase("tremor") != 0;

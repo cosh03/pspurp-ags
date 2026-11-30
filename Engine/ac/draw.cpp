@@ -1391,9 +1391,16 @@ void psp_adjust_sprite_cache()
         return;
     auto bmp_kb = [](const Bitmap *b) -> unsigned { return b ? (unsigned)((size_t)b->GetWidth() * b->GetHeight() * b->GetBPP() / 1024) : 0; };
     unsigned fixed_kb = psp_tex_ram_kb();
-    for (const auto &b : thisroom.BgImages) fixed_kb += bmp_kb(b.get());
-    fixed_kb += bmp_kb(thisroom.HotspotMask.get()) + bmp_kb(thisroom.RegionMask.get()) +
-        bmp_kb(thisroom.WalkAreaMask.get()) + bmp_kb(thisroom.WalkBehindMask.get());
+    unsigned ra_used, ra_size, ra_largest;
+    psp_bigalloc_room_stats(&ra_used, &ra_size, &ra_largest);
+    if (ra_size)
+        fixed_kb += ra_size; // room data lives in the room arena (one block of the region)
+    else
+    {
+        for (const auto &b : thisroom.BgImages) fixed_kb += bmp_kb(b.get());
+        fixed_kb += bmp_kb(thisroom.HotspotMask.get()) + bmp_kb(thisroom.RegionMask.get()) +
+            bmp_kb(thisroom.WalkAreaMask.get()) + bmp_kb(thisroom.WalkBehindMask.get());
+    }
     for (const auto &g : guibg) fixed_kb += bmp_kb(g.Bmp.get());
     const unsigned headroom_kb = 5 * 1024; // full-screen loads, screen copies, path finding
     unsigned cap = big_size > fixed_kb + headroom_kb ? big_size - fixed_kb - headroom_kb : 0;

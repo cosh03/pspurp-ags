@@ -93,7 +93,10 @@ unsigned psp_heap_used_kb(void)
     struct mallinfo mi = mallinfo();
     unsigned big_used, big_size, big_largest, big_fb;
     psp_bigalloc_stats(&big_used, &big_size, &big_largest, &big_fb);
-    return (unsigned)(mi.uordblks / 1024) - big_size + big_used - reserved_kb;
+    // the room arena is one block of the general region: count what is used inside it instead
+    unsigned room_used, room_size, room_largest;
+    psp_bigalloc_room_stats(&room_used, &room_size, &room_largest);
+    return (unsigned)(mi.uordblks / 1024) - big_size + big_used - room_size + room_used - reserved_kb;
 }
 unsigned psp_heap_total_kb(void) { return lr_heap_kb_value(); }
 void psp_milestone(const char *name)
@@ -477,8 +480,10 @@ static void log_mem_breakdown(const char *when)
     psp_mem_breakdown(b, sizeof b);
     unsigned big_used, big_size, big_largest, big_fb;
     psp_bigalloc_stats(&big_used, &big_size, &big_largest, &big_fb);
-    lr_printf("mem", "%s room=%d heap_used_kb=%u big=%u/%u maxblk=%u %s", when, displayed_room, psp_heap_used_kb(),
-        big_used, big_size, big_largest, b);
+    unsigned ra_used, ra_size, ra_largest;
+    psp_bigalloc_room_stats(&ra_used, &ra_size, &ra_largest);
+    lr_printf("mem", "%s room=%d heap_used_kb=%u big=%u/%u maxblk=%u room_arena=%u/%u maxblk=%u %s", when, displayed_room,
+        psp_heap_used_kb(), big_used, big_size, big_largest, ra_used, ra_size, ra_largest, b);
     static char top[200];
     psp_bigalloc_top(top, sizeof top);
     lr_printf("mem", "%s big_by_caller_kb %s", when, top);

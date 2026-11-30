@@ -637,6 +637,17 @@ HError engine_init_sprites()
         compress_desc, spriteset.GetStoreFlags(), spriteset.GetSpriteSlotCount());
 #if AGS_PLATFORM_OS_PSP
     {
+        // high-resolution games: a fixed arena for room backgrounds and masks, taken now while the heap is
+        // unfragmented (room loads go there and empty it again; see psp_bigalloc.c)
+        {
+            const Size gs = game.GetGameRes();
+            if ((int64_t)gs.Width * gs.Height >= 640 * 400)
+            {
+                const unsigned want = (unsigned)std::min<int64_t>(12 * 1024, (int64_t)gs.Width * gs.Height * 2 * 7 / 1024);
+                const unsigned got = psp_bigalloc_init_room_arena(want);
+                lr_printf("mem", "room_arena_kb=%u", got);
+            }
+        }
         // sprite cache from the free heap: keep room for the texture cache, rooms, audio and a margin
         const unsigned free_kb = psp_heap_total_kb() > psp_heap_used_kb() ? psp_heap_total_kb() - psp_heap_used_kb() : 0;
         const unsigned reserve_kb = usetup.TextureCacheSize + 10 * 1024;

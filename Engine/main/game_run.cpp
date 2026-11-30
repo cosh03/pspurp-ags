@@ -60,6 +60,10 @@
 #include "main/game_run.h"
 #include "platform/psp/psp_prof.h"
 #if AGS_PLATFORM_OS_PSP
+#include <pspkernel.h>
+#endif
+#include "ac/global_room.h"
+#if AGS_PLATFORM_OS_PSP
 #include "platform/psp/psp_system.h"
 #endif
 #include "main/update.h"
@@ -1242,6 +1246,26 @@ uint32_t get_runtime_ms()
 //
 // UpdateGameOnce is a primary game update routine.
 //
+#if AGS_PLATFORM_OS_PSP
+// test builds: psp_test_rooms (psp.cfg) - room changes every 8 s through the list, for memory soak tests
+String psp_test_rooms;
+static void psp_test_room_cycle()
+{
+    static std::vector<int> rooms;
+    static size_t next;
+    static unsigned t0;
+    if (psp_test_rooms.IsEmpty()) return;
+    if (rooms.empty())
+        for (const auto &r : psp_test_rooms.Split(',')) if (r.ToInt() > 0) rooms.push_back(r.ToInt());
+    if (rooms.empty() || in_new_room != kEnterRoom_None) return;
+    const unsigned now = sceKernelGetSystemTimeLow();
+    if (!t0) { t0 = now; return; }
+    if (now - t0 < 8000000u) return;
+    t0 = now;
+    NewRoom(rooms[next++ % rooms.size()]);
+}
+#endif
+
 void UpdateGameOnce(bool do_controls, IDriverDependantBitmap *extra_ddb, int extra_x, int extra_y)
 {
 #if AGS_PLATFORM_OS_PSP
@@ -1250,6 +1274,7 @@ void UpdateGameOnce(bool do_controls, IDriverDependantBitmap *extra_ddb, int ext
         static unsigned n;
         if ((n++ & 31) == 0) psp_adjust_sprite_cache(); // between frames, never while rendering
     }
+    psp_test_room_cycle();
 #endif
     set_our_eip(1000);
 

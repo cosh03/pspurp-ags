@@ -40,6 +40,9 @@
 #include "ac/sys_events.h"
 #include "ac/room.h"
 #include "platform/psp/psp_prof.h"
+#if AGS_PLATFORM_OS_PSP
+#include "platform/psp/psp_bigalloc.h"
+#endif
 #include "ac/roomobject.h"
 #include "ac/roomstatus.h"
 #include "ac/screen.h"
@@ -611,10 +614,19 @@ HError LoadRoom(const String &filename, RoomStruct *room, AssetManager *mgr, boo
     // the loaded room and a copy of it used to be in memory at once (a wide 2994x720 room ran out of memory)
     room->Free();
     RoomData room_data;
+#if AGS_PLATFORM_OS_PSP
+    psp_alloc_room = 1; // backgrounds and masks into the room arena (psp_bigalloc.c)
+#endif
     HRoomFileError err = LoadRoom(&room_data, std::move(in), game_is_hires, &sprinfos);
+#if AGS_PLATFORM_OS_PSP
+    if (!err) psp_alloc_room = 0;
+#endif
     if (!err)
         return new Error(*err);
     *room = std::move(room_data);
+#if AGS_PLATFORM_OS_PSP
+    psp_alloc_room = 0;
+#endif
     return HError::None();
 }
 
@@ -645,6 +657,13 @@ void load_new_room(int newnum, CharacterInfo *forchar)
     // load the room from disk
     set_our_eip(200);
     thisroom.GameID = NO_GAME_ID_IN_ROOM_FILE;
+#if AGS_PLATFORM_OS_PSP
+    // the previous room's walkable copies live in the room arena too: free them before the new room loads
+    delete walkable_areas_temp;
+    walkable_areas_temp = nullptr;
+    delete walkareabackup;
+    walkareabackup = nullptr;
+#endif
     HError err = LoadRoom(room_filename, &thisroom, AssetMgr.get(), game.IsLegacyHiRes(), game.SpriteInfos);
     if (!err)
     {
@@ -710,6 +729,9 @@ void load_new_room(int newnum, CharacterInfo *forchar)
     in_new_room = kEnterRoom_Normal;
 
     // Make sure the room gfx and masks are matching game's native res
+#if AGS_PLATFORM_OS_PSP
+    psp_alloc_room = 1; // mask copies and the path finder's walkable copies belong to the room too
+#endif
     convert_room_background_to_game_res();
 #if AGS_PLATFORM_OS_PSP
     psp_reduce_room_masks();
@@ -725,6 +747,9 @@ void load_new_room(int newnum, CharacterInfo *forchar)
     delete walkareabackup;
     // copy the walls screen
     walkareabackup=BitmapHelper::CreateBitmapCopy(thisroom.WalkAreaMask.get());
+#if AGS_PLATFORM_OS_PSP
+    psp_alloc_room = 0;
+#endif
 
     set_our_eip(204);
     redo_walkable_areas();
