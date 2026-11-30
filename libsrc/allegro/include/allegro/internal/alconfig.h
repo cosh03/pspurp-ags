@@ -55,6 +55,8 @@
    #define ALLEGRO_UNIX
 #elif defined(__FreeBSD__)
     #define ALLEGRO_UNIX
+#elif defined(__PSP__)
+    #define ALLEGRO_UNIX
 #elif defined(__MINGW32__)
     #define ALLEGRO_MINGW
     #define ALLEGRO_WINDOWS

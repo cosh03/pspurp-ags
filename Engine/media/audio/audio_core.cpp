@@ -11,6 +11,10 @@
 // https://opensource.org/license/artistic-2-0/
 //
 //=============================================================================
+#include "platform/platform.h"
+#if AGS_PLATFORM_OS_PSP
+#include "platform/psp/psp_system.h"
+#endif
 #include "media/audio/audio_core.h"
 #include <math.h>
 #include <condition_variable>
@@ -220,6 +224,9 @@ void audio_core_entry_poll()
 #if !defined(AGS_DISABLE_THREADS)
 static void audio_core_entry()
 {
+#if AGS_PLATFORM_OS_PSP
+    psp_thread_init();
+#endif
     std::unique_lock<std::mutex> lk(g_acore.mixer_mutex_m);
 
     while (g_acore.audio_core_thread_running) {

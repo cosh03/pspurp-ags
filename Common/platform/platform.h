@@ -96,6 +96,15 @@
     #define AGS_PLATFORM_OS_PSP        (0)
     #define AGS_PLATFORM_OS_EMSCRIPTEN (1)
     #define AGS_PLATFORM_OS_FREEBSD    (0)
+#elif defined(__PSP__)
+    #define AGS_PLATFORM_OS_WINDOWS    (0)
+    #define AGS_PLATFORM_OS_LINUX      (0)
+    #define AGS_PLATFORM_OS_MACOS      (0)
+    #define AGS_PLATFORM_OS_ANDROID    (0)
+    #define AGS_PLATFORM_OS_IOS        (0)
+    #define AGS_PLATFORM_OS_PSP        (1)
+    #define AGS_PLATFORM_OS_EMSCRIPTEN (0)
+    #define AGS_PLATFORM_OS_FREEBSD    (0)
 #elif defined(__FreeBSD__)
     #define AGS_PLATFORM_OS_WINDOWS    (0)
     #define AGS_PLATFORM_OS_LINUX      (0)
@@ -189,7 +198,8 @@
                                        AGS_PLATFORM_OS_MACOS      || \
                                        AGS_PLATFORM_OS_IOS        || \
                                        AGS_PLATFORM_OS_EMSCRIPTEN || \
-                                       AGS_PLATFORM_OS_FREEBSD )
+                                       AGS_PLATFORM_OS_FREEBSD    || \
+                                       AGS_PLATFORM_OS_PSP )
 
 #define AGS_PLATFORM_IS_XDG_UNIX (AGS_PLATFORM_OS_LINUX || AGS_PLATFORM_OS_FREEBSD)
 

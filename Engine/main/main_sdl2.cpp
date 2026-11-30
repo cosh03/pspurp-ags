@@ -11,9 +11,18 @@
 // https://opensource.org/license/artistic-2-0/
 //
 //=============================================================================
+#include "platform/platform.h"
+#if AGS_PLATFORM_OS_PSP
+#define SDL_MAIN_HANDLED
+#include "platform/psp/psp_system.h"
+#endif
 #include <SDL.h>
 #include "main/main.h"
 
 int main(int argc, char *argv[]) { 
+#if AGS_PLATFORM_OS_PSP
+    psp_system_init(&argc, &argv);
+    SDL_SetMainReady();
+#endif
     return ags_entry_point(argc, argv);
 }

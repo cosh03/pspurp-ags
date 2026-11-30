@@ -31,6 +31,8 @@
 #elif AGS_PLATFORM_OS_LINUX || AGS_PLATFORM_OS_FREEBSD || AGS_PLATFORM_OS_MACOS
 #  include <SDL.h>
 #  include "glad/glad.h"
+#elif AGS_PLATFORM_OS_PSP
+   // no OpenGL; the sources that include this compile to nothing (AGS_HAS_OPENGL is 0)
 #else
 #  error "opengl: unsupported platform"
 #endif

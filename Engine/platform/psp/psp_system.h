@@ -1,0 +1,45 @@
+//=============================================================================
+//
+// PSP system layer for the AGS engine (PSPURP player "ags").
+//
+// Start modes (PSPURP launch protocol, tuprp-launcher/DESIGN.md section 2):
+//   - standalone: no arguments, the game files sit next to the EBOOT; quitting goes to the XMB
+//   - argv[1] = game folder, argv[2] = EBOOT to start on quit ("none"/missing = XMB)
+// Quit = the game's own quit, HOME -> Yes (straight to the XMB), or L + R + Start held 1 s.
+//
+//=============================================================================
+#ifndef __AGS_EE_PLATFORM__PSP_SYSTEM_H
+#define __AGS_EE_PLATFORM__PSP_SYSTEM_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Called first thing in main(): clock, FPU, callbacks, arguments, lastrun.log.
+// Rewrites argc/argv into what the AGS command line expects.
+void psp_system_init(int *argc, char ***argv);
+// The one way out: ends lastrun.log, then chain-loads the return EBOOT or goes to the XMB.
+// reason: quit | error | home | oom
+void psp_leave(const char *reason) __attribute__((noreturn));
+// Game folder (absolute, no trailing slash)
+const char *psp_game_dir(void);
+// 1 once HOME -> Yes or the L+R+Start combo asked to quit
+int psp_quit_requested(void);
+// Engine log line (only when the game folder holds a file named "debuglog"); appended per line.
+void psp_log(const char *text);
+int psp_log_enabled(void);
+// Reads the pad and feeds AGS with virtual mouse / key events (called from the SDL event pump).
+void psp_input_poll(void);
+// Per-frame hook from the render loop (fps / heap stats into lastrun.log)
+void psp_frame_tick(void);
+// Disables FPU exceptions for the calling thread (call at the start of every engine/audio thread)
+void psp_thread_init(void);
+// heap in use (KB) and the measured heap size (KB)
+unsigned psp_heap_used_kb(void);
+unsigned psp_heap_total_kb(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // __AGS_EE_PLATFORM__PSP_SYSTEM_H

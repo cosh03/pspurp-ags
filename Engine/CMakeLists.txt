@@ -554,7 +554,17 @@ if(NOT AGS_DISABLE_THREADS)
     target_link_libraries(engine PUBLIC Threads::Threads)
 endif()
 
-if (AGS_OPENGLES2)
+if (PSP)
+    target_sources(engine PRIVATE
+        platform/psp/acplpsp.cpp
+        platform/psp/psp_lastrun.c
+        platform/psp/psp_exec.c
+        platform/psp/psp_system.cpp
+        platform/psp/psp_system.h
+        platform/psp/psp_input.cpp
+    )
+    target_link_libraries(engine PUBLIC pspdebug pspgu pspge pspdisplay pspctrl psppower pspaudio psprtc psputility pspvfpu)
+elseif (AGS_OPENGLES2)
     target_link_libraries(engine PUBLIC EGL GLESv2 Glad::GladGLES2)
 else()
     target_link_libraries(engine PUBLIC Glad::Glad)
@@ -566,6 +576,9 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 target_link_libraries(common PUBLIC engine)
 endif ()
 
+if (PSP)
+    target_compile_definitions(engine PUBLIC AGS_FORCE_16BIT=1)
+endif ()
 if (WIN32 OR LINUX)
     target_compile_definitions(engine PRIVATE AGS_HAS_CD_AUDIO)
 endif ()
@@ -614,6 +627,34 @@ target_sources(ags
 )
 
 target_link_libraries(ags PRIVATE engine ${SDL2MAIN_LIBRARY})
+
+if (PSP)
+    # Import-table fix shared by every PSPURP player: pull these stubs in the FIRST link pass so each
+    # library's stubs stay contiguous for psp-fixup-imports (tools/check-imports.py verifies it).
+    target_link_options(ags PRIVATE
+        -Wl,-u,sceKernelCreateLwMutex,-u,sceKernelDeleteLwMutex,-u,sceKernelLockLwMutex,-u,sceKernelUnlockLwMutex
+        -Wl,-u,sceKernelTryLockLwMutex,-u,sceKernelReferLwMutexStatusByID
+        -Wl,-u,sceKernelReferSemaStatus,-u,sceKernelReferThreadStatus,-u,sceKernelDeleteThread,-u,sceKernelExitThread
+        -Wl,-u,sceKernelDeleteMsgPipe,-u,sceKernelSendMsgPipe,-u,sceKernelTrySendMsgPipe
+        -Wl,-u,sceKernelReceiveMsgPipe,-u,sceKernelTryReceiveMsgPipe,-u,sceKernelReferMsgPipeStatus
+        -Wl,-u,sceKernelUtilsMt19937Init,-u,sceKernelUtilsMt19937UInt,-u,sceKernelLibcGettimeofday
+        -Wl,-u,sceUtilityGetSystemParamInt
+        -Wl,-u,sceIoOpen,-u,sceIoClose,-u,sceIoRead,-u,sceIoWrite,-u,sceIoLseek,-u,sceIoLseek32,-u,sceIoRemove
+        -Wl,-u,sceIoRename,-u,sceIoMkdir,-u,sceIoRmdir,-u,sceIoDopen,-u,sceIoDread,-u,sceIoDclose,-u,sceIoGetstat
+        -Wl,-u,sceGeEdramGetSize,-u,sceGeEdramGetAddr,-u,sceGeGetCmd,-u,sceGeGetMtx,-u,sceGeListEnQueue
+        -Wl,-u,sceGeListDeQueue,-u,sceGeListUpdateStallAddr,-u,sceGeListSync,-u,sceGeDrawSync,-u,sceGeSetCallback,-u,sceGeUnsetCallback
+        -Wl,-u,sceUtilityMsgDialogInitStart,-u,sceUtilityMsgDialogShutdownStart,-u,sceUtilityMsgDialogUpdate
+        -Wl,-u,sceUtilityMsgDialogGetStatus,-u,sceUtilityOskInitStart,-u,sceUtilityOskShutdownStart
+        -Wl,-u,sceUtilityOskUpdate,-u,sceUtilityOskGetStatus
+        -Wl,--wrap=exit,--wrap=_exit,--wrap=abort,--wrap=__assert_func
+    )
+    target_link_libraries(ags PRIVATE theora vorbis ogg)
+    create_pbp_file(
+        TARGET ags
+        TITLE "PSPURP AGS"
+        MEMSIZE 1
+    )
+endif ()
 
 if (LINUX)
     # We may override `allegro_icon` and `load_midi_pf` depending on the version

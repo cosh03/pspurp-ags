@@ -9,7 +9,9 @@ set_target_properties(common PROPERTIES
     C_STANDARD 11
     C_EXTENSIONS YES
 )
+if (NOT PSP)
 set_property(TARGET common PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif ()
 
 target_include_directories(common PUBLIC .)
 

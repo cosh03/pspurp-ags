@@ -46,6 +46,12 @@ if (WIN32)
         src/base/ftsystem.c 
         builds/win32/ftdebug.c
     )
+elseif (PSP)
+    # no mmap on the PSP: the generic stdio ftsystem
+    target_sources(freetype PRIVATE 
+        src/base/ftsystem.c 
+        src/base/ftdebug.c
+    )
 else()
     # Currently assume all non-windows platforms are unix-y
     target_sources(freetype PRIVATE 

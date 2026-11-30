@@ -12,6 +12,9 @@
 //
 //=============================================================================
 #include "ac/sys_events.h"
+#if AGS_PLATFORM_OS_PSP
+#include "platform/psp/psp_system.h"
+#endif
 #include <chrono>
 #include <deque>
 #include <math.h>
@@ -1167,6 +1170,9 @@ void sys_evt_process_one(const SDL_Event &event) {
 }
 
 void sys_evt_process_pending(void) {
+#if AGS_PLATFORM_OS_PSP
+    psp_input_poll();
+#endif
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         sys_evt_process_one(event);

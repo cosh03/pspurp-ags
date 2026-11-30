@@ -1,0 +1,20 @@
+#!/bin/bash
+# Build the PSP EBOOT on moonfall: PSP/build.sh [cmake --build args]
+#   BUILD_DIR (default build-psp), JOBS (default 10), VERSION (default: git hash)
+set -e
+cd "$(dirname "$0")/.."
+export PSPDEV=${PSPDEV:-$HOME/psp-easyrpg/tc/pspdev}
+export PATH=$PSPDEV/bin:$PATH
+B=${BUILD_DIR:-build-psp}
+V=${VERSION:-$(git rev-parse --short HEAD 2>/dev/null || echo dev)}
+# int32_t = int (newlib on the PSP makes it long; AGS overloads int/int32_t like other platforms)
+OPT="-O2 -G0 -Wno-inline -DNDEBUG -fno-strict-aliasing -U__INT32_TYPE__ -D__INT32_TYPE__=int -U__UINT32_TYPE__ -D__UINT32_TYPE__=unsigned"
+[ -f $B/CMakeCache.txt ] || cmake -S . -B $B -DCMAKE_TOOLCHAIN_FILE=$PSPDEV/psp/share/pspdev.cmake \
+  -DCMAKE_BUILD_TYPE=Release -DAGS_NO_VIDEO_PLAYER=OFF -DAGS_BUILTIN_PLUGINS=ON \
+  -DSDLSOUND_DECODER_SHN=OFF -DSDLSOUND_DECODER_COREAUDIO=OFF \
+  -DCMAKE_C_FLAGS_RELEASE="$OPT" -DCMAKE_CXX_FLAGS_RELEASE="$OPT" >/dev/null
+nice -n 10 cmake --build $B --target ags -j${JOBS:-10} "$@" 2>&1 | grep -E "error:|undefined reference|\*\*\*" | head -${ERRLINES:-40}
+test -f $B/EBOOT.PBP
+rm -rf $B/.chk && mkdir $B/.chk && (cd $B/.chk && unpack-pbp ../EBOOT.PBP >/dev/null)
+python3 PSP/check-imports.py $B/.chk/DATA.PSP psp-objdump | tail -3
+ls -l $B/EBOOT.PBP; psp-size $B/ags | tail -1

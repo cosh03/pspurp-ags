@@ -1,0 +1,110 @@
+//=============================================================================
+//
+// AGS platform driver for the PSP (PSPURP player "ags").
+//
+//=============================================================================
+#include "platform/platform.h"
+
+#if AGS_PLATFORM_OS_PSP
+
+#include <pspkernel.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include "platform/base/agsplatformdriver.h"
+#include "platform/psp/psp_system.h"
+#include "platform/psp/lastrun.h"
+#include "util/ini_util.h"
+#include "util/path.h"
+
+using namespace AGS::Common;
+using namespace AGS::Engine;
+
+extern "C" void psp_fatal(const char *msg);
+
+struct AGSPSP : AGSPlatformDriver
+{
+    int  CDPlayerCommand(int, int) override { return 0; }
+    int  InitializeCDPlayer() override { return 1; }
+    void ShutdownCDPlayer() override {}
+    eScriptSystemOSID GetSystemOSID() override { return eOS_PSP; }
+    uint64_t GetDiskFreeSpaceMB(const String &) override { return 100; }
+    bool FullscreenSupported() override { return true; }
+    void ReadConfiguration(ConfigTree &cfg) override;
+    void DisplayAlert(const char *text, ...) override;
+    void WriteStdOut(const char *fmt, ...) override;
+    void WriteStdErr(const char *fmt, ...) override;
+    void DisplayMessageBox(const char *text) override { psp_log(text); }
+    FSLocation GetAllUsersDataDirectory() override { return FSLocation(psp_game_dir()); }
+    FSLocation GetUserSavedgamesDirectory() override { return FSLocation(psp_game_dir()); }
+    FSLocation GetUserConfigDirectory() override { return FSLocation(psp_game_dir()); }
+    FSLocation GetUserGlobalConfigDirectory() override { return FSLocation(psp_game_dir()); }
+    FSLocation GetAppOutputDirectory() override { return FSLocation(psp_game_dir()); }
+};
+
+// Forced settings: the PSP has 64 MB (about 49 MB of heap) and a 480x272 screen.
+// A file psp.cfg in the game folder (same ini format as acsetup.cfg) is applied last,
+// for testing other values.
+void AGSPSP::ReadConfiguration(ConfigTree &cfg)
+{
+    CfgWriteString(cfg, "graphics", "driver", "Software");
+    CfgWriteInt(cfg, "graphics", "windowed", 0);
+    CfgWriteString(cfg, "graphics", "fullscreen", "desktop");
+    CfgWriteString(cfg, "graphics", "game_scale_fs", "proportional");
+    CfgWriteInt(cfg, "graphics", "vsync", 0);
+    CfgWriteInt(cfg, "graphics", "sprite_cache_size", 6 * 1024);   // KB
+    CfgWriteInt(cfg, "graphics", "texture_cache_size", 4 * 1024);  // KB
+    CfgWriteInt(cfg, "sound", "cache_size", 2 * 1024);             // KB
+    CfgWriteInt(cfg, "sound", "stream_threshold", 256);            // KB
+    CfgWriteInt(cfg, "misc", "clear_cache_on_room_change", 1);
+    CfgWriteString(cfg, "misc", "user_data_dir", String::FromFormat("%s/saves", psp_game_dir()));
+    CfgWriteString(cfg, "misc", "shared_data_dir", String::FromFormat("%s/saves", psp_game_dir()));
+    ConfigTree over;
+    if (IniUtil::Read(String::FromFormat("%s/psp.cfg", psp_game_dir()), over))
+        for (const auto &sec : over)
+            for (const auto &item : sec.second)
+                CfgWriteString(cfg, sec.first, item.first, item.second);
+}
+
+void AGSPSP::DisplayAlert(const char *text, ...)
+{
+    static char buf[2048];
+    va_list ap;
+    va_start(ap, text);
+    vsnprintf(buf, sizeof(buf), text, ap);
+    va_end(ap);
+    psp_log(buf);
+    psp_fatal(buf);
+}
+
+void AGSPSP::WriteStdOut(const char *fmt, ...)
+{
+    if (!psp_log_enabled()) return;
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    psp_log(buf);
+}
+
+void AGSPSP::WriteStdErr(const char *fmt, ...)
+{
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    psp_log(buf);
+}
+
+// L/R target list; replaced by the real one in ac/psp_targets.cpp
+int psp_collect_targets(int *xy, int max) __attribute__((weak));
+int psp_collect_targets(int *, int) { return 0; }
+
+AGSPlatformDriver *AGSPlatformDriver::CreateDriver()
+{
+    return new AGSPSP();
+}
+
+#endif // AGS_PLATFORM_OS_PSP
