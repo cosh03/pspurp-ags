@@ -99,10 +99,39 @@ unsigned psp_heap_used_kb(void)
     return (unsigned)(mi.uordblks / 1024) - big_size + big_used - room_size + room_used - reserved_kb;
 }
 unsigned psp_heap_total_kb(void) { return lr_heap_kb_value(); }
+// every thread of ours: name:free/size KB of stack (lowest free seen so far); logged with startup milestones,
+// so a thread that runs out of stack (a silent power-off on hardware) shows up before it happens
+static void psp_log_thread_stacks(void)
+{
+    static SceUID ids[48];
+    int count = 0;
+    if (sceKernelGetThreadmanIdList(SCE_KERNEL_TMID_Thread, ids, 48, &count) < 0) return;
+    char out[600];
+    int n = 0;
+    for (int i = 0; i < count && i < 48 && n < (int)sizeof out - 48; ++i)
+    {
+        SceKernelThreadInfo ti;
+        memset(&ti, 0, sizeof ti);
+        ti.size = sizeof ti;
+        if (sceKernelReferThreadStatus(ids[i], &ti) < 0) continue;
+        const int fr = sceKernelGetThreadStackFreeSize(ids[i]);
+        n += snprintf(out + n, sizeof out - n, " %.20s:%d/%d", ti.name, fr / 1024, ti.stackSize / 1024);
+    }
+    out[n] = 0;
+    static char last[600];
+    if (!strcmp(out, last)) return; // only when something changed
+    memcpy(last, out, n + 1);
+    lr_printf("stacks_kb", "free/size%s", out);
+}
+
 void psp_milestone(const char *name)
 {
     const unsigned t = lr_tenths();
     lr_printf("milestone", "%s t=%u.%u heap_used_kb=%u", name, t / 10, t % 10, psp_heap_used_kb());
+    static bool first_frame_seen = false;
+    if (!first_frame_seen)
+        psp_log_thread_stacks();
+    if (!strcmp(name, "first_room")) first_frame_seen = true;
 }
 
 void psp_leave(const char *reason)
@@ -201,7 +230,13 @@ static int exit_callback(int, int, void *)
 // leaves. Without the module (PPSSPP, missing file) nothing changes.
 extern "C" { extern int _ftext; extern int _etext; }
 static PspDebugRegBlock crash_regs;
-static void psp_crash_handler(PspDebugRegBlock *r)
+// the handler runs on its own stack: after a stack overflow the faulting thread's sp is unusable, and a
+// second fault inside the handler takes the whole PSP down
+extern "C" { char psp_crash_stack[32 * 1024] __attribute__((aligned(16))); void psp_crash_tramp(PspDebugRegBlock *);
+             void psp_crash_c(PspDebugRegBlock *r); }
+asm(".text\n.set push\n.set reorder\n.globl psp_crash_tramp\n.ent psp_crash_tramp\npsp_crash_tramp:\n"
+    "  la $sp, psp_crash_stack + 32752\n  j psp_crash_c\n.end psp_crash_tramp\n.set pop\n");
+extern "C" void psp_crash_c(PspDebugRegBlock *r)
 {
     static const char *const names[] = { "interrupt", "tlb_mod", "tlb_load", "tlb_store", "address_load",
         "address_store", "bus_error_instr", "bus_error_data", "syscall", "break", "reserved_instr",
@@ -254,7 +289,7 @@ static void psp_install_crash_handler(void)
     int res = -1, status = 0;
     if (mod >= 0)
     {
-        int args[2] = { (int)psp_crash_handler, (int)&crash_regs };
+        int args[2] = { (int)psp_crash_tramp, (int)&crash_regs };
         res = sceKernelStartModule(mod, sizeof args, args, &status, NULL);
     }
     lr_printf("crash_handler", "%s (load=%08x start=%08x status=%08x)", mod >= 0 && res >= 0 && status >= 0 ? "on" : "off",

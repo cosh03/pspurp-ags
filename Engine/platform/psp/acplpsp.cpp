@@ -76,6 +76,14 @@ void AGSPSP::ReadConfiguration(ConfigTree &cfg)
     // test builds: [misc] psp_test_rooms=2,1,4 changes room every 8 s, in that order, over and over
     extern String psp_test_rooms;
     psp_test_rooms = CfgReadString(cfg, "misc", "psp_test_rooms");
+    // test builds: [misc] psp_test_crash=1 writes to address 0 here (proves the crash logger on hardware:
+    // lastrun.log must show crash=address_store ... badvaddr=00000000)
+    if (CfgReadInt(cfg, "misc", "psp_test_crash", 0) == 1)
+    {
+        lr_printf("note", "psp_test_crash: null write now");
+        static volatile int *volatile bad = nullptr;
+        *bad = 0x1234;
+    }
     // Ogg Vorbis decoder: SDL_sound's stb_vorbis (default, correct on hardware) or Tremor with [sound] vorbis=tremor
     // (played wrongly on the real PSP with d6232f1; fine in PPSSPP)
     psp_vorbis_use_stb = CfgReadString(cfg, "sound", "vorbis").CompareNoCase("tremor") != 0;

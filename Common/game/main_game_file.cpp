@@ -245,6 +245,7 @@ inline bool ReadAndAssertCount(Stream *in, const char *objname, uint32_t expecte
 
 PScript TryReadScript(Stream *in, const String &subst_name, MainGameFileErrorType use_err_type, HGameFileError &err)
 {
+    GF_MILESTONE(String::FromFormat("gf_script_%s", subst_name.GetCStr()).GetCStr());
     PScript script(ccScript::CreateFromStream(in));
     if (script && script->GetScriptName().empty())
         script->SetScriptName(subst_name.GetCStr());
@@ -1216,18 +1217,25 @@ HGameFileError UpdateGameData(LoadedGameEntities &ents, GameDataVersion data_ver
 {
     GameSetupStruct &game = ents.Game;
     ApplySpriteData(game, ents, data_ver);
+    GF_MILESTONE("gu_sprites");
     UpgradeGame(game, data_ver);
     GF_MILESTONE("gu_game");
     UpgradeDialogs(game, ents, data_ver);
     GF_MILESTONE("gu_dialogs");
     UpgradeFonts(game, data_ver);
+    GF_MILESTONE("gu_fonts");
     UpgradeAudio(game, ents, data_ver);
+    GF_MILESTONE("gu_audio");
     UpgradeCharacters(game, data_ver);
+    GF_MILESTONE("gu_characters");
     UpgradeGUI(game, ents, data_ver);
-    GF_MILESTONE("gu_fonts_audio_chars_gui");
+    GF_MILESTONE("gu_gui");
     UpgradeMouseCursors(game, data_ver);
+    GF_MILESTONE("gu_cursors");
     SetDefaultGlobalMessages(game);
+    GF_MILESTONE("gu_messages");
     FixupSaveDirectory(game);
+    GF_MILESTONE("gu_savedir");
     return HGameFileError::None();
 }
 
