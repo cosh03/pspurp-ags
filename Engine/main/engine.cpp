@@ -1126,7 +1126,9 @@ void engine_read_config(ConfigTree &cfg, ConfigTree *def_cfg)
 
     // Read default configuration file
     String def_cfg_file = find_default_cfg_file();
+    Debug::Printf(kDbgMsg_Info, "Default config: %s", def_cfg_file.GetCStr());
     IniUtil::Read(def_cfg_file, cfg);
+    PSP_MILESTONE("cfg_default");
     if (def_cfg)
         *def_cfg = cfg;
 
@@ -1135,6 +1137,7 @@ void engine_read_config(ConfigTree &cfg, ConfigTree *def_cfg)
     user_global_cfg_file = find_user_global_cfg_file();
     if (Path::ComparePaths(user_global_cfg_file, def_cfg_file) != 0)
         IniUtil::Read(user_global_cfg_file, cfg);
+    PSP_MILESTONE("cfg_global");
 
     // Handle directive to search for the user config inside the custom directory;
     // this option may come either from command line or default/global config.
@@ -1161,13 +1164,19 @@ void engine_read_config(ConfigTree &cfg, ConfigTree *def_cfg)
 
     // Read user configuration file
     String user_cfg_file = find_user_cfg_file();
+    Debug::Printf(kDbgMsg_Info, "User config: %s", user_cfg_file.GetCStr());
+#if AGS_PLATFORM_OS_PSP
+    lr_printf("cfg", "user=%s", user_cfg_file.GetCStr());
+#endif
     if (Path::ComparePaths(user_cfg_file, def_cfg_file) != 0 &&
         Path::ComparePaths(user_cfg_file, user_global_cfg_file) != 0)
         IniUtil::Read(user_cfg_file, cfg);
 
     // Apply overriding options from platform settings
     // TODO: normally, those should be instead stored in the same config file in a uniform way
+    PSP_MILESTONE("cfg_user");
     override_config_ext(cfg);
+    PSP_MILESTONE("cfg_platform");
 }
 
 // Gathers settings from all available sources into single ConfigTree
@@ -1331,6 +1340,7 @@ int initialize_engine(const ConfigTree &startup_opts)
     // Set up game options from user config
     ConfigTree cfg;
     engine_prepare_config(cfg, nullptr, startup_opts);
+    PSP_MILESTONE("cfg_read");
     engine_set_config(cfg);
     if (justTellInfo)
     {

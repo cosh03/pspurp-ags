@@ -223,6 +223,12 @@ String File::GetCMode(FileOpenMode open_mode, StreamMode work_mode)
 std::unique_ptr<IStreamBase> OpenFileStream(const String &filename, FileOpenMode open_mode, StreamMode work_mode)
 {
     std::unique_ptr<StreamBase> fs;
+#if AGS_PLATFORM_OS_PSP
+    // a missing file is no exception here: FileStream would throw, and the first C++ throw makes the unwinder
+    // sort its frame tables (about 50 KB of heap) on a path every game takes at startup (user config lookups)
+    if (open_mode == kFile_Open && !ags_file_exists(filename.GetCStr()))
+        return nullptr;
+#endif
     try
     {
         fs.reset(new FileStream(filename, open_mode, work_mode));
