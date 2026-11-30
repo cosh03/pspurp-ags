@@ -12,6 +12,9 @@
 //
 //=============================================================================
 #include "util/path.h"
+#if AGS_PLATFORM_OS_PSP
+#include <unistd.h>
+#endif
 #include <allegro/file.h>
 #include "platform/platform.h"
 #if AGS_PLATFORM_OS_WINDOWS
@@ -153,6 +156,13 @@ bool IsRelativePath(const String &path)
 #if AGS_PLATFORM_OS_WINDOWS
    if (path.FindChar(PATH_DEVICE_SEPARATOR) != String::NoIndex)
       return false;
+#elif AGS_PLATFORM_OS_PSP
+    // "ms0:/...", "host0:/..." etc.
+    {
+        size_t colon = path.FindChar(':');
+        if (colon != String::NoIndex && colon < path.FindChar('/'))
+            return false;
+    }
 #endif
     if ((path[0] == '/') || (path[0] == PATH_ALT_SEPARATOR))
         return false;
@@ -209,6 +219,26 @@ String MakeAbsolutePath(const String &path)
     {
         return "";
     }
+#if AGS_PLATFORM_OS_PSP
+    // allegro's canonicalize_filename does not know device prefixes ("ms0:/")
+    {
+        String p = path;
+        FixupPath(p);
+        if (IsRelativePath(p))
+        {
+            char cwd[MAX_PATH_SZ];
+            if (!getcwd(cwd, sizeof(cwd))) cwd[0] = 0;
+            if (p == "." || p == "./") p = cwd;
+            else
+            {
+                if (p.StartsWith("./")) p.ClipLeft(2);
+                p = String::FromFormat("%s/%s", cwd, p.GetCStr());
+            }
+            FixupPath(p);
+        }
+        return p;
+    }
+#endif
     // canonicalize_filename treats "." as "./." (file in working dir)
     String abs_path = path == "." ? "./" : path;
     char buf[MAX_PATH_SZ];

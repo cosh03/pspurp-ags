@@ -451,6 +451,16 @@ void InitGameResolution(GameSetupStruct &game, GameDataVersion data_ver)
 HGameInitError InitGameState(const LoadedGameEntities &ents, GameDataVersion data_ver)
 {
     GameSetupStruct &game = ents.Game;
+#if defined(AGS_FORCE_16BIT)
+    // Memory-constrained platform (PSP): run 32-bit games in 16-bit (RGB565). Sprites and room
+    // backgrounds are then converted at load by the engine's own sprite/bitmap preparation;
+    // alpha-channel sprites lose their per-pixel alpha (they become mask-transparent).
+    if (game.color_depth == 4)
+    {
+        game.color_depth = 2;
+        Debug::Printf(kDbgMsg_Info, "AGS_FORCE_16BIT: 32-bit game runs in 16-bit");
+    }
+#endif
     const ScriptAPIVersion base_api = (ScriptAPIVersion)game.options[OPT_BASESCRIPTAPI];
     const ScriptAPIVersion compat_api = (ScriptAPIVersion)game.options[OPT_SCRIPTCOMPATLEV];
     if (data_ver >= kGameVersion_341)
