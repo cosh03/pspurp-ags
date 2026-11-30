@@ -21,6 +21,7 @@
 #include "util/bbop.h"
 #endif
 #include "util/lzw.h"
+#include "util/memory.h"
 #include "util/memory_compat.h"
 #include "util/memorystream.h"
 
@@ -410,6 +411,98 @@ void save_lzw(Stream *out, const BitmapData &bmdata, const RGB (*pal)[256])
     out->Seek(toret, kSeekBegin);
 }
 
+#if AGS_PLATFORM_OS_PSP
+// LZW (LZSS, 4 KB window) stream of a 32-bit room background -> RGB565 rows; see load_lzw
+static PixelBuffer load_lzw32_as_565(Stream *in, size_t comp_sz, size_t uncomp_sz)
+{
+    const int N_ = 4096, F_ = 16;
+    std::vector<uint8_t> window(N_, 0);
+    std::vector<uint8_t> src(16 * 1024);
+    size_t src_left = comp_sz, src_pos = 0, src_len = 0;
+    auto next_src = [&](int &b) -> bool {
+        if (src_pos == src_len)
+        {
+            if (!src_left) return false;
+            src_len = in->Read(src.data(), std::min(src.size(), src_left));
+            if (!src_len) return false;
+            src_left -= src_len;
+            src_pos = 0;
+        }
+        b = src[src_pos++];
+        return true;
+    };
+    // output: 8-byte header (stride, height), then rows of 32-bit pixels
+    PixelBuffer px16;
+    uint8_t head[8];
+    size_t out = 0, row_fill = 0;
+    int stride = 0, height = 0, row = 0;
+    std::vector<uint8_t> rowbuf;
+    auto put = [&](uint8_t c) -> bool {
+        if (out < 8)
+        {
+            head[out++] = c;
+            if (out == 8)
+            {
+                stride = (int)Memory::ReadInt32LE(head);
+                height = (int)Memory::ReadInt32LE(head + 4);
+                if (stride <= 0 || height <= 0 || (size_t)stride * height + 8 > uncomp_sz)
+                    return false;
+                px16 = PixelBuffer(stride / 4, height, kPxFmt_R5G6B5);
+                if (!px16) return false;
+                rowbuf.resize(stride);
+            }
+            return true;
+        }
+        out++;
+        if (row >= height) return true;
+        rowbuf[row_fill++] = c;
+        if (row_fill == (size_t)stride)
+        {
+            uint16_t *d = reinterpret_cast<uint16_t*>(px16.GetLine(row));
+            const uint8_t *p = rowbuf.data(); // little-endian ARGB: B, G, R, A
+            for (int x = 0; x < stride / 4; ++x, p += 4)
+                d[x] = (uint16_t)(((p[2] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[0] >> 3));
+            row_fill = 0;
+            row++;
+        }
+        return true;
+    };
+    int i = N_ - F_;
+    while (out < uncomp_sz)
+    {
+        int bits;
+        if (!next_src(bits)) break;
+        for (int mask = 0x01; (mask & 0xFF) && out < uncomp_sz; mask <<= 1)
+        {
+            if (bits & mask)
+            {
+                int lo, hi;
+                if (!next_src(lo) || !next_src(hi)) { out = uncomp_sz; break; }
+                const int jshort = (int16_t)(lo | (hi << 8));
+                int len = ((jshort >> 12) & 15) + 3;
+                int j = (i - jshort - 1) & (N_ - 1);
+                while (len-- && out < uncomp_sz)
+                {
+                    const uint8_t c = window[i] = window[j];
+                    if (!put(c)) return {};
+                    j = (j + 1) & (N_ - 1);
+                    i = (i + 1) & (N_ - 1);
+                }
+            }
+            else
+            {
+                int ch;
+                if (!next_src(ch)) { out = uncomp_sz; break; }
+                window[i] = (uint8_t)ch;
+                if (!put((uint8_t)ch)) return {};
+                i = (i + 1) & (N_ - 1);
+            }
+        }
+    }
+    return px16;
+}
+#endif
+
 PixelBuffer load_lzw(Stream *in, int dst_bpp, RGB (*pal)[256])
 {
     if (dst_bpp <= 0)
@@ -424,6 +517,19 @@ PixelBuffer load_lzw(Stream *in, int dst_bpp, RGB (*pal)[256])
     const size_t comp_sz = in->ReadInt32();
     const soff_t end_pos = in->GetPosition() + comp_sz;
 
+#if AGS_PLATFORM_OS_PSP
+    // the PSP player runs every game in 16-bit: 32-bit backgrounds are decompressed as a stream (16 KB reads,
+    // the 4 KB LZ window) and converted to RGB565 row by row, so neither the compressed data nor a full 32-bit
+    // image is ever held (a 2994x720 room needed one 8.6 MB block, more than the fragmented heap had)
+    if (dst_bpp == 4)
+    {
+        PixelBuffer px16 = load_lzw32_as_565(in, comp_sz, uncomp_sz);
+        if (in->GetPosition() != end_pos)
+            in->Seek(end_pos, kSeekBegin);
+        return px16;
+    }
+#endif
+
     // First decompress data into the memory buffer
     std::vector<uint8_t> inbuf(comp_sz);
     std::vector<uint8_t> membuf(uncomp_sz);
@@ -437,30 +543,7 @@ PixelBuffer load_lzw(Stream *in, int dst_bpp, RGB (*pal)[256])
     if (src_stride <= 0 || height <= 0)
         return {};
 
-#if AGS_PLATFORM_OS_PSP
-    // the PSP player runs every game in 16-bit: convert 32-bit backgrounds straight into RGB565 instead of
-    // keeping a second full-size 32-bit copy (1280x720: 3.6 MB on top of the 3.6 MB decompression buffer)
-    if (dst_bpp == 4)
-    {
-        const int width = src_stride / 4;
-        PixelBuffer px16(width, height, kPxFmt_R5G6B5);
-        if (!px16)
-            return {};
-        const uint8_t *src = membuf.data() + 2 * sizeof(int32_t);
-        if ((size_t)src_stride * height + 2 * sizeof(int32_t) > membuf.size())
-            return {};
-        for (int y = 0; y < height; ++y)
-        {
-            const uint8_t *s = src + (size_t)y * src_stride; // little-endian ARGB: B, G, R, A
-            uint16_t *d = reinterpret_cast<uint16_t*>(px16.GetLine(y));
-            for (int x = 0; x < width; ++x, s += 4)
-                d[x] = (uint16_t)(((s[2] >> 3) << 11) | ((s[1] >> 2) << 5) | (s[0] >> 3));
-        }
-        if (in->GetPosition() != end_pos)
-            in->Seek(end_pos, kSeekBegin);
-        return px16;
-    }
-#endif
+
     PixelBuffer pxbuf(src_stride / dst_bpp, height, ColorDepthToPixelFormat(dst_bpp * 8));
     if (!pxbuf)
         return {}; // failed to allocate buffer

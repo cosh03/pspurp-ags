@@ -74,7 +74,11 @@ Bitmap *initialize_sprite(sprkey_t index, Bitmap *image, uint32_t &sprite_flags)
     // in order to record the fact that the asset on disk has alpha channel.
     // Also do this if the image appeared to be non-32-bit, which may
     // mean a mismatch between the sprite file and sprite flags in game data.
+#if AGS_PLATFORM_OS_PSP
+    if (want_alpha && !may_have_alpha) // PSP: 32-bit alpha sprites stay 32-bit (see PrepareSpriteForUseImpl)
+#else
     if (want_alpha && ((game.GetColorDepth() < 32) || !may_have_alpha))
+#endif
     {
         sprite_flags &= ~SPF_ALPHACHANNEL;
         sprite_flags |= SPF_HADALPHACHANNEL;

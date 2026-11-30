@@ -258,10 +258,44 @@ static inline uint16_t avg4(int psm, const uint16_t *p)
             if (p[i] & 0x8000) { r += p[i] & 0x1F; g += (p[i] >> 5) & 0x1F; b += (p[i] >> 10) & 0x1F; n++; }
         return n >= 2 ? (uint16_t)(0x8000 | ((r + n / 2) / n) | (((g + n / 2) / n) << 5) | (((b + n / 2) / n) << 10)) : 0;
     }
-    unsigned c[4] = { 0, 0, 0, 0 };
+    // 4444: colour weighted by alpha (transparent texels add no colour), alpha averaged
+    unsigned c[3] = { 0, 0, 0 }, asum = 0;
     for (int i = 0; i < 4; i++)
-        for (int k = 0; k < 4; k++) c[k] += (p[i] >> (4 * k)) & 0xF;
-    return (uint16_t)(((c[0] + 2) >> 2) | (((c[1] + 2) >> 2) << 4) | (((c[2] + 2) >> 2) << 8) | (((c[3] + 2) >> 2) << 12));
+    {
+        const unsigned a = p[i] >> 12;
+        asum += a;
+        for (int k = 0; k < 3; k++) c[k] += ((p[i] >> (4 * k)) & 0xF) * a;
+    }
+    if (!asum) return 0;
+    return (uint16_t)(((c[0] + asum / 2) / asum) | (((c[1] + asum / 2) / asum) << 4) | (((c[2] + asum / 2) / asum) << 8) |
+        (((asum + 2) >> 2) << 12));
+}
+
+// 8888 (GE order: R in the low byte): colour weighted by alpha, alpha averaged
+static inline uint32_t avg4_8888(const uint32_t *p)
+{
+    unsigned c[3] = { 0, 0, 0 }, asum = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        const unsigned a = p[i] >> 24;
+        asum += a;
+        for (int k = 0; k < 3; k++) c[k] += ((p[i] >> (8 * k)) & 0xFF) * a;
+    }
+    if (!asum) return 0;
+    return ((c[0] + asum / 2) / asum) | (((c[1] + asum / 2) / asum) << 8) | (((c[2] + asum / 2) / asum) << 16) |
+        (((asum + 2) >> 2) << 24);
+}
+
+// one 32-bit AGS row to GE 8888; fully transparent texels become 0 (no magenta / colour fringes when filtered)
+static void convert_row_8888(const uint8_t *line, uint32_t *dst, int w, bool has_alpha)
+{
+    const uint32_t *src = (const uint32_t *)line;
+    for (int x = 0; x < w; ++x)
+    {
+        const uint32_t p = src[x];
+        const uint32_t a = has_alpha ? (p >> 24) : (((p & 0xFFFFFF) == (MASK_COLOR_32 & 0xFFFFFF)) ? 0 : 255);
+        dst[x] = a ? ((a << 24) | ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF)) : 0;
+    }
 }
 
 // one bitmap row (16 or 32-bit AGS pixels) to the tile's 16-bit GE format
@@ -289,7 +323,7 @@ static void convert_row(const uint8_t *line, uint16_t *dst, int w, int depth, bo
         if (opaque)
             dst[x] = (uint16_t)(((b >> 3) << 11) | ((g >> 2) << 5) | (r >> 3));
         else if (has_alpha)
-            dst[x] = (uint16_t)(((p >> 28) << 12) | ((b >> 4) << 8) | ((g >> 4) << 4) | (r >> 4));
+            dst[x] = (p >> 28) ? (uint16_t)(((p >> 28) << 12) | ((b >> 4) << 8) | ((g >> 4) << 4) | (r >> 4)) : 0;
         else
             dst[x] = ((p & 0xFFFFFF) == (MASK_COLOR_32 & 0xFFFFFF)) ? 0 :
                 (uint16_t)(0x8000 | ((b >> 3) << 10) | ((g >> 3) << 5) | (r >> 3));
@@ -670,6 +704,10 @@ Texture *PSPGraphicsDriver::CreateTexture(int width, int height, int color_depth
         {
             t->psm = (txflags & kTxFlags_Opaque) ? GU_PSM_5650 : (color_depth == 32 ? GU_PSM_4444 : GU_PSM_5551);
             t->reduce = (tex_reduce > 1 && width >= 2 && height >= 2) ? tex_reduce : 1;
+            // big 32-bit textures with alpha (lighting / vignette overlays: smooth gradients) keep 8 bits per
+            // channel; 4444's 16 alpha levels band visibly there
+            if (t->psm == GU_PSM_4444 && t->dataW() * t->dataH() >= 64 * 1024)
+                t->psm = GU_PSM_8888;
             t->stride = (t->dataW() + 7) & ~7;
         }
         t->data = tex_alloc(t->memSize());
@@ -703,6 +741,33 @@ void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *
         tile->psm = GU_PSM_T8;
         for (int y = y0; y < y1; ++y)
             memcpy(tile->data + y * tile->stride + x0, bitmap->GetScanLine(y) + x0, x1 - x0);
+    }
+    else if (tile->psm == GU_PSM_8888 && depth == 32)
+    {
+        const int cw = x1 - x0;
+        if (tile->reduce == 1)
+        {
+            for (int y = y0; y < y1; ++y)
+                convert_row_8888(bitmap->GetScanLine(y) + x0 * 4, (uint32_t *)(tile->data + y * tile->stride * 4) + x0, cw, has_alpha);
+        }
+        else
+        {
+            static std::vector<uint32_t> rows32;
+            rows32.resize((size_t)cw * 2);
+            uint32_t *ra = rows32.data(), *rb = rows32.data() + cw;
+            for (int y = y0 / 2; y < (y1 + 1) / 2; ++y)
+            {
+                convert_row_8888(bitmap->GetScanLine(2 * y) + x0 * 4, ra, cw, has_alpha);
+                convert_row_8888(bitmap->GetScanLine(std::min(2 * y + 1, h - 1)) + x0 * 4, rb, cw, has_alpha);
+                uint32_t *dst = (uint32_t *)(tile->data + y * tile->stride * 4) + x0 / 2;
+                for (int x = 0; x < (cw + 1) / 2; ++x)
+                {
+                    const int xa = 2 * x, xb = std::min(2 * x + 1, cw - 1);
+                    const uint32_t p[4] = { ra[xa], ra[xb], rb[xa], rb[xb] };
+                    dst[x] = avg4_8888(p);
+                }
+            }
+        }
     }
     else
     {
@@ -963,7 +1028,7 @@ void PSPGraphicsDriver::BindTile(PSPTextureTile *tile)
 static bool build_mip1(PSPTextureTile *t)
 {
     const int W = t->dataW(), H = t->dataH();
-    if (t->psm == GU_PSM_T8 || W < 2 || H < 2)
+    if (t->psm == GU_PSM_T8 || t->psm == GU_PSM_8888 || W < 2 || H < 2)
         return false;
     const int w1 = (W + 1) / 2, h1 = (H + 1) / 2;
     const int stride1 = (w1 + 7) & ~7;
@@ -1057,10 +1122,18 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
     const glm::vec4 p1 = transform * glm::vec4(1.f, -1.f, 0.f, 1.f);
     const Rect &vp = _curViewport;
     const float vw = (float)vp.GetWidth(), vh = (float)vp.GetHeight();
-    const float sx0 = vp.Left + (p0.x + 1.f) * 0.5f * vw;
-    const float sx1 = vp.Left + (p1.x + 1.f) * 0.5f * vw;
-    const float sy0 = vp.Top + (1.f - p0.y) * 0.5f * vh;
-    const float sy1 = vp.Top + (1.f - p1.y) * 0.5f * vh;
+    float sx0 = vp.Left + (p0.x + 1.f) * 0.5f * vw;
+    float sx1 = vp.Left + (p1.x + 1.f) * 0.5f * vw;
+    float sy0 = vp.Top + (1.f - p0.y) * 0.5f * vh;
+    float sy1 = vp.Top + (1.f - p1.y) * 0.5f * vh;
+    // games shown shrunk (half-size textures): place sprites on whole screen pixels, like the background, so
+    // filtering does not resample them a second time at a sub-pixel offset (objects looked blurrier)
+    if (tex_reduce > 1 && !txdata->RenderTarget)
+    {
+        const float w = sx1 - sx0, h = sy1 - sy0;
+        sx0 = std::floor(sx0 + 0.5f); sy0 = std::floor(sy0 + 0.5f);
+        sx1 = sx0 + std::round(w); sy1 = sy0 + std::round(h);
+    }
     if (ge_dump)
         Debug::Printf(kDbgMsg_Info, "GEDUMP spr %dx%d at %d,%d -> (%.1f,%.1f)-(%.1f,%.1f) psm %d a %d vp %d,%d %dx%d rt %d",
             tile->width, tile->height, draw_x, draw_y, sx0, sy0, sx1, sy1, tile->psm, alpha,

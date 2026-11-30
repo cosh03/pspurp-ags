@@ -516,6 +516,18 @@ Bitmap *PrepareSpriteForUseImpl(Bitmap* bitmap, bool has_alpha, bool keep_mask, 
 
     Bitmap *new_bitmap = bitmap;
 
+#if AGS_PLATFORM_OS_PSP
+    // The PSP runs 32-bit games in 16-bit, but sprites with a real alpha channel (soft shadows, lighting and
+    // vignette overlays) stay 32-bit ARGB: the GE draws them blended (4444 / 8888 textures). Converted to
+    // 16-bit they became hard-edged masks (alpha thresholded at 50%). Fully transparent pixels get the mask
+    // colour, as in 32-bit games, for pixel-perfect clicks.
+    if (bmp_col_depth == 32 && has_alpha && game_col_depth == 16)
+    {
+        BitmapHelper::ReplaceZeroAlphaWithRGBMask(bitmap);
+        return bitmap;
+    }
+#endif
+
     // If it was requested to convert bitmap to the game's default color depth,
     // then do so if bitmap is not matching the game.
     bool was_conv_to_gamedepth = false;
@@ -2861,7 +2873,16 @@ void draw_gui_and_overlays()
                 if (gui.HasChanged() || (draw_with_controls && gui.HasControlsChanged()))
                 {
                     auto &gbg = guibg[index];
+#if AGS_PLATFORM_OS_PSP
+                    // a GUI whose background image has real alpha (a vignette or lighting overlay) is composed
+                    // on a 32-bit surface, so the alpha reaches the GE (otherwise a hard-edged 16-bit mask)
+                    const int gui_depth = (gui.GetBgImage() > 0 && gui.HasAlphaChannel() &&
+                        spriteset.DoesSpriteExist(gui.GetBgImage()) && spriteset[gui.GetBgImage()]->GetColorDepth() == 32) ?
+                        32 : game.GetColorDepth();
+                    recycle_bitmap(gbg.Bmp, gui_depth, gui.GetWidth(), gui.GetHeight(), true);
+#else
                     recycle_bitmap(gbg.Bmp, game.GetColorDepth(), gui.GetWidth(), gui.GetHeight(), true);
+#endif
                     // Configure GUI drawing alpha support, depending on a game version:
                     // old versions of the engine did not make opaque drawing colors, so anything
                     // non-sprite on guis with alpha-containing background would be transparent.
