@@ -33,6 +33,12 @@ namespace Engine
 namespace PSPGE
 {
 
+// screen modes (Select+L cycles them, see platform/psp/psp_input.cpp and main/graphics_mode.cpp)
+enum { PSP_SCREEN_SHARP = 0, PSP_SCREEN_PIXEL, PSP_SCREEN_NEAREST, PSP_SCREEN_MODES };
+extern int psp_screen_mode;
+// a short text in the top-left corner for 2 s, drawn by the GE above the game
+void psp_screen_overlay(const char *text);
+
 using Common::Bitmap;
 using Common::String;
 
@@ -230,6 +236,10 @@ private:
     void EndList();
     void RenderAndPresent(bool clearDrawListAfterwards);
     void RenderImpl(bool clearDrawListAfterwards);
+    // final blit of the native surface to the screen in the current screen mode (sharp / pixel / nearest)
+    void PresentNative();
+    bool EnsurePrescale(int w, int h);
+    void DrawOverlay();
     void RenderToSurface(BackbufferState *state, bool clearDrawListAfterwards);
     void BindSurface(uint32_t fbp, int stride, const Size &surf, bool clear, int psm = 0 /* GU_PSM_5650 */);
     void SetBackbufferState(BackbufferState *state, bool clear);
@@ -262,6 +272,9 @@ private:
     PSPBitmap *_nativeSurface = nullptr;
     BackbufferState _screenBackbuffer;
     BackbufferState _nativeBackbuffer;
+    PSPBitmap *_prescaleSurface = nullptr;  // integer-prescaled copy of the native surface (sharp mode)
+    BackbufferState _prescaleBackbuffer;
+    BackbufferState _presentBackbuffer;     // screen state used by PresentNative / DrawOverlay
     BackbufferState *_currentBackbuffer = nullptr;
     bool _listOpen = false;
     uint32_t _frame = 0;

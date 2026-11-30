@@ -652,3 +652,62 @@ void graphics_mode_shutdown()
     GfxFactory = nullptr;
     gfxDriver = nullptr;
 }
+
+#if AGS_PLATFORM_OS_PSP
+// --- PSP screen modes: Select+L cycles Sharp (fill) -> Pixel-perfect -> Nearest (fill); remembered per game in
+// screen.cfg in the game folder (written only on a change). See gfx/ali3dpsp.cpp for the drawing side.
+#include "gfx/ali3dpsp.h"
+#include "platform/psp/psp_system.h"
+#include "util/file.h"
+
+static const char *psp_screen_ids[] = { "sharp", "pixel", "nearest" };
+
+static void psp_screen_apply(bool announce)
+{
+    using namespace AGS::Engine::PSPGE;
+    graphics_mode_set_render_frame(psp_screen_mode == PSP_SCREEN_PIXEL ? kFrame_Round : kFrame_Proportional);
+    if (!announce || !gfxDriver)
+        return;
+    const Size native = gfxDriver->GetNativeSize();
+    const Rect dst = gfxDriver->GetRenderDestination();
+    if (native.IsNull())
+        return;
+    const bool integer = (dst.GetWidth() % native.Width) == 0 && (dst.GetHeight() % native.Height) == 0;
+    const int hundredths = (dst.GetWidth() * 100 + native.Width / 2) / native.Width;
+    String scale = (psp_screen_mode == PSP_SCREEN_PIXEL && integer) ?
+        String::FromFormat("%dx", dst.GetWidth() / native.Width) :
+        String::FromFormat("fill %d.%02dx", hundredths / 100, hundredths % 100);
+    const char *name = psp_screen_mode == PSP_SCREEN_SHARP ? "Sharp" :
+        (psp_screen_mode == PSP_SCREEN_PIXEL ? "Pixel-perfect" : "Nearest");
+    psp_screen_overlay(String::FromFormat("Screen: %s - %s", name, scale.GetCStr()).GetCStr());
+}
+
+extern "C" void psp_screen_load(void)
+{
+    using namespace AGS::Engine::PSPGE;
+    String path = String::FromFormat("%s/screen.cfg", psp_game_dir());
+    auto in = File::OpenFileRead(path);
+    if (in)
+    {
+        String text = String::FromStream(in.get(), 32);
+        text.Trim();
+        for (int i = 0; i < PSP_SCREEN_MODES; ++i)
+            if (text.CompareNoCase(psp_screen_ids[i]) == 0)
+                psp_screen_mode = i;
+    }
+    if (psp_screen_mode != PSP_SCREEN_SHARP)
+        psp_screen_apply(false);
+}
+
+extern "C" void psp_screen_cycle(void)
+{
+    using namespace AGS::Engine::PSPGE;
+    psp_screen_mode = (psp_screen_mode + 1) % PSP_SCREEN_MODES;
+    psp_log(String::FromFormat("screen mode: %s", psp_screen_ids[psp_screen_mode]).GetCStr());
+    psp_screen_apply(true);
+    String path = String::FromFormat("%s/screen.cfg", psp_game_dir());
+    auto out = File::CreateFile(path);
+    if (out)
+        out->Write(psp_screen_ids[psp_screen_mode], strlen(psp_screen_ids[psp_screen_mode]));
+}
+#endif

@@ -478,6 +478,11 @@ void PSPGraphicsDriver::UnInit()
 {
     OnUnInit();
     ReleaseDisplayMode();
+    if (_prescaleSurface)
+    {
+        DestroyDDB(_prescaleSurface);
+        _prescaleSurface = nullptr;
+    }
     if (_nativeSurface)
     {
         DestroyDDB(_nativeSurface);
@@ -1047,6 +1052,132 @@ void PSPGraphicsDriver::RenderAndPresent(bool clearDrawListAfterwards)
     std::swap(_drawFbp, _dispFbp);
 }
 
+// --- screen modes -------------------------------------------------------------------
+// Sharp: the native frame is copied ceil(scale) times bigger with nearest, then that copy is drawn to the
+// screen rect with linear filtering (even pixels, soft only at pixel edges). Pixel-perfect: the engine uses
+// an integer render frame (kFrame_Round), drawn with nearest. Nearest: fill with nearest (the old look).
+int psp_screen_mode = PSP_SCREEN_SHARP;
+static char overlay_text[64];
+static unsigned overlay_until;
+static bool overlay_on, overlay_dirty;
+static uint16_t __attribute__((aligned(64))) overlay_tex[512 * 16];
+static int overlay_w;
+extern "C" unsigned char msx[];   // pspdebug's 8x8 font
+
+void psp_screen_overlay(const char *text)
+{
+    snprintf(overlay_text, sizeof overlay_text, "%s", text);
+    overlay_until = sceKernelGetSystemTimeLow() + 2000000u;
+    overlay_on = true;
+    overlay_dirty = true;
+}
+
+bool PSPGraphicsDriver::EnsurePrescale(int w, int h)
+{
+    if (_prescaleSurface && _prescaleSurface->GetWidth() == w && _prescaleSurface->GetHeight() == h)
+        return true;
+    if (_prescaleSurface)
+    {
+        DestroyDDB(_prescaleSurface);
+        _prescaleSurface = nullptr;
+    }
+    if (w > 1024 || h > 1024)
+        return false;
+    _prescaleSurface = (PSPBitmap*)CreateRenderTargetDDB(w, h, 16, kTxFlags_Opaque);
+    PSPTextureTile &t = _prescaleSurface->GetTexture()->_tiles[0];
+    if (!t.vramOff)
+    {
+        // no VRAM: never a RAM render target here (the GE draws to VRAM only); plain linear instead
+        DestroyDDB(_prescaleSurface);
+        _prescaleSurface = nullptr;
+        return false;
+    }
+    _prescaleBackbuffer = BackbufferState();
+    _prescaleBackbuffer.Fbp = t.vramOff;
+    _prescaleBackbuffer.Stride = t.stride;
+    _prescaleBackbuffer.SurfSize = Size(w, h);
+    _prescaleBackbuffer.RendSize = _srcRect.GetSize();
+    _prescaleBackbuffer.Viewport = RectWH(0, 0, w, h);
+    _prescaleBackbuffer.Projection = glm::ortho(0.0f, (float)_srcRect.GetWidth(), 0.0f, (float)_srcRect.GetHeight(), 0.0f, 1.0f);
+    return true;
+}
+
+void PSPGraphicsDriver::PresentNative()
+{
+    const int sw = _srcRect.GetWidth(), sh = _srcRect.GetHeight();
+    const int dw = _dstRect.GetWidth(), dh = _dstRect.GetHeight();
+    const bool sharp = psp_screen_mode == PSP_SCREEN_SHARP;
+    const int k = sharp ? std::max((dw + sw - 1) / sw, (dh + sh - 1) / sh) : 1;
+    const bool exact = (dw % sw) == 0 && (dh % sh) == 0 && dw / sw == dh / sh;
+    _presentBackbuffer = _screenBackbuffer;
+    if (sharp && k >= 2 && !exact && EnsurePrescale(sw * k, sh * k))
+    {
+        SetBackbufferState(&_prescaleBackbuffer, false);
+        RenderTexture(_nativeSurface, 0, 0, _prescaleBackbuffer.Projection, glmex::identity(),
+            SpriteColorTransform(), _srcRect.GetSize());
+        const Size pre(sw * k, sh * k);
+        _presentBackbuffer.Projection = glm::ortho(0.0f, (float)pre.Width, 0.0f, (float)pre.Height, 0.0f, 1.0f);
+        _presentBackbuffer.RendSize = pre;
+        _presentBackbuffer.Linear = true;
+        SetBackbufferState(&_presentBackbuffer, true);
+        RenderTexture(_prescaleSurface, 0, 0, _presentBackbuffer.Projection, glmex::identity(),
+            SpriteColorTransform(), pre);
+        return;
+    }
+    if (!sharp && _prescaleSurface)
+    {
+        DestroyDDB(_prescaleSurface); // give its VRAM back to the texture cache
+        _prescaleSurface = nullptr;
+    }
+    // sharp with an exact integer scale or a downscale, or no VRAM: linear (exact: nearest is the same picture)
+    _presentBackbuffer.Linear = sharp && !exact;
+    SetBackbufferState(&_presentBackbuffer, true);
+    RenderTexture(_nativeSurface, 0, 0, _presentBackbuffer.Projection, glmex::identity(),
+        SpriteColorTransform(), _srcRect.GetSize());
+}
+
+void PSPGraphicsDriver::DrawOverlay()
+{
+    if (!overlay_on)
+        return;
+    if ((int)(overlay_until - sceKernelGetSystemTimeLow()) <= 0)
+    {
+        overlay_on = false;
+        return;
+    }
+    if (overlay_dirty)
+    {
+        // white 8x8 text on a black box (5551, opaque), 4 px margin
+        const int len = (int)strlen(overlay_text);
+        overlay_w = std::min(512, len * 8 + 8);
+        for (int i = 0; i < 512 * 16; i++) overlay_tex[i] = 0x8000;
+        for (int c = 0; c < len && 4 + c * 8 + 8 <= 512; c++)
+        {
+            const unsigned char *g = &msx[(unsigned char)overlay_text[c] * 8];
+            for (int y = 0; y < 8; y++)
+                for (int x = 0; x < 8; x++)
+                    if (g[y] & (0x80 >> x))
+                        overlay_tex[(4 + y) * 512 + 4 + c * 8 + x] = 0xFFFF;
+        }
+        sceKernelDcacheWritebackRange(overlay_tex, sizeof overlay_tex);
+        overlay_dirty = false;
+    }
+    // full-screen state, nearest, above everything
+    _presentBackbuffer = _screenBackbuffer;
+    _presentBackbuffer.Viewport = RectWH(0, 0, SCR_W, SCR_H);
+    _presentBackbuffer.Linear = false;
+    SetBackbufferState(&_presentBackbuffer, false);
+    sceGuTexFlush();
+    sceGuTexMode(GU_PSM_5551, 0, 0, 0);
+    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    sceGuTexImage(0, 512, 16, 512, overlay_tex);
+    GeVertex *v = (GeVertex *)sceGuGetMemory(2 * sizeof(GeVertex));
+    const float x0 = 6.f, y0 = 6.f;
+    v[0].u = 0; v[0].v = 0; v[0].color = 0xffffffff; v[0].x = x0; v[0].y = y0; v[0].z = 0;
+    v[1].u = (float)overlay_w; v[1].v = 16; v[1].color = 0xffffffff; v[1].x = x0 + overlay_w; v[1].y = y0 + 16; v[1].z = 0;
+    sceGuDrawArray(GU_SPRITES, GE_VTYPE, 2, nullptr, v);
+}
+
 void PSPGraphicsDriver::RenderImpl(bool clearDrawListAfterwards)
 {
     // the buffer we draw into is still on display until the vblank after the last present
@@ -1068,12 +1199,8 @@ void PSPGraphicsDriver::RenderImpl(bool clearDrawListAfterwards)
     const bool to_native = _doRenderToTexture && _nativeSurface;
     RenderToSurface(to_native ? &_nativeBackbuffer : &_screenBackbuffer, clearDrawListAfterwards);
     if (to_native)
-    {
-        // draw the native surface on the screen
-        SetBackbufferState(&_screenBackbuffer, true);
-        RenderTexture(_nativeSurface, 0, 0, _screenBackbuffer.Projection, glmex::identity(),
-            SpriteColorTransform(), _srcRect.GetSize());
-    }
+        PresentNative(); // draw the native surface on the screen
+    DrawOverlay();
     EndList();
     ge_dump = false;
     {

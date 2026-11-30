@@ -22,6 +22,7 @@
 #include "platform/psp/psp_prefetch.h"
 #include "platform/psp/psp_system.h"
 #include "platform/psp/lastrun.h"
+#include "platform/psp/psp_bigalloc.h"
 #endif
 #include "platform/platform.h"
 
@@ -39,6 +40,7 @@
 #include "ac/characterextras.h"
 #include "ac/characterinfo.h"
 #include "ac/draw.h"
+#include "ac/dynobj/managedobjectpool.h"
 #include "ac/game.h"
 #include "ac/gamesetup.h"
 #include "ac/gamesetupstruct.h"
@@ -636,11 +638,30 @@ HError engine_init_sprites()
         const unsigned free_kb = psp_heap_total_kb() > psp_heap_used_kb() ? psp_heap_total_kb() - psp_heap_used_kb() : 0;
         const unsigned reserve_kb = usetup.TextureCacheSize + 10 * 1024;
         unsigned cache_kb = free_kb > reserve_kb ? free_kb - reserve_kb : 0;
+        // big sprites live in the big-block region (psp_bigalloc.c): keep the cache inside it, with room for
+        // textures and other big buffers, so they do not spill into the small-block heap
+        unsigned big_used, big_size, big_largest, big_fb;
+        psp_bigalloc_stats(&big_used, &big_size, &big_largest, &big_fb);
+        if (big_size > 8u * 1024u)
+            cache_kb = std::min(cache_kb, big_size - 6u * 1024u);
         cache_kb = std::max(4u * 1024u, std::min(cache_kb, 24u * 1024u));
         if (usetup.SpriteCacheSize > 0 && (unsigned)usetup.SpriteCacheSize != 4u * 1024u)
             cache_kb = usetup.SpriteCacheSize; // set by the game's psp.cfg
         usetup.SpriteCacheSize = cache_kb;
         lr_printf("mem", "heap_free_kb=%u sprite_cache_kb=%u", free_kb, cache_kb);
+        psp_prof_set_objects_info([](unsigned *alive, unsigned *slots) {
+            *alive = (unsigned)pool.GetObjectCount();
+            *slots = (unsigned)pool.GetSlotCount();
+            if (psp_log_enabled())
+                psp_log(String::FromFormat("objects by type: %s", pool.CountByType().GetCStr()).GetCStr());
+        });
+        psp_set_memory_release([]() {
+            // the sprite cache only when no draw list holds its bitmaps (auto-free is off while rendering)
+            if (spriteset.IsAutoFreeMemEnabled())
+                spriteset.DisposeAllFreeCached();
+            texturecache_clear();
+            soundcache_clear();
+        });
         psp_prof_set_sprcache_info([](unsigned *used_kb, unsigned *max_kb) {
             *used_kb = (unsigned)(spriteset.GetCacheSize() / 1024);
             *max_kb = (unsigned)(spriteset.GetMaxCacheSize() / 1024);
@@ -1382,6 +1403,9 @@ int initialize_engine(const ConfigTree &startup_opts)
     PSP_MILESTONE("gfx_mode");
     if (!engine_try_set_gfxmode_any(usetup.Display))
         return EXIT_ERROR;
+#if AGS_PLATFORM_OS_PSP
+    psp_screen_load();
+#endif
     PSP_MILESTONE("gfx_ready");
 
     // Configure game window after renderer was initialized

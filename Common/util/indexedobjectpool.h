@@ -378,8 +378,11 @@ public:
         BaseType::InitFreeIndexes(_elems.size(), is_used);
     }
 
-    // Resets element and marks its index as free
-    void Free(const TIndex &index)
+    // Resets element and marks its index as free.
+    // NOTE: index is taken by value: callers pass a field of the element itself (ManagedObject::handle),
+    // which the reset below zeroes; by reference, slot 0 was "freed" instead and the real slot leaked
+    // (the pool vector then kept growing: 2.5 MB reallocation and out of memory after ~6 min on the PSP).
+    void Free(TIndex index)
     {
         _elems[index] = {};
         BaseType::Free(index);

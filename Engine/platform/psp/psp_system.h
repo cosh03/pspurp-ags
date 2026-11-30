@@ -39,6 +39,15 @@ unsigned psp_heap_used_kb(void);
 unsigned psp_heap_total_kb(void);
 // sprite cache size callback for the stats line
 void psp_prof_set_sprcache_info(void (*fn)(unsigned *used_kb, unsigned *max_kb));
+// managed script objects (alive, pool slots) for the stats line
+void psp_prof_set_objects_info(void (*fn)(unsigned *alive, unsigned *slots));
+// called (main thread only) when operator new fails: drop caches, then new retries once
+void psp_set_memory_release(void (*fn)(void));
+// screen modes (main/graphics_mode.cpp): Select+L cycles them; the saved one is applied after the gfx mode is set
+void psp_screen_cycle(void);
+void psp_screen_load(void);
+// heap top chunk + heap not yet taken by sbrk (KB): a block this big is surely available
+unsigned psp_heap_largest_kb(void);
 
 #ifdef __cplusplus
 }

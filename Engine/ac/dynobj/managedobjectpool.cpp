@@ -11,6 +11,7 @@
 // https://opensource.org/license/artistic-2-0/
 //
 //=============================================================================
+#include <algorithm>
 #include <cinttypes>
 #include <vector>
 #include <string.h>
@@ -295,6 +296,31 @@ void ManagedObjectPool::Reset()
     objects.Clear();
 
     PrintStats();
+}
+
+String ManagedObjectPool::CountByType() const
+{
+    std::vector<std::pair<String, int>> counts;
+    for (const auto &o : objects)
+    {
+        if (!o.isUsed() || !o.callback) continue;
+        const char *t = o.callback->GetType();
+        auto it = std::find_if(counts.begin(), counts.end(), [t](const std::pair<String, int> &c) { return c.first == t; });
+        if (it == counts.end()) counts.emplace_back(t, 1); else it->second++;
+    }
+    std::sort(counts.begin(), counts.end(), [](const std::pair<String, int> &a, const std::pair<String, int> &b) { return a.second > b.second; });
+    size_t used_slots = 0, used_elems = 0, nocb = 0;
+    for (size_t i = 0; i < objects.size(); ++i)
+    {
+        if (objects.IsInUse((int32_t)i)) used_slots++;
+        if (objects.cbegin()[i].isUsed()) { used_elems++; if (!objects.cbegin()[i].callback) nocb++; }
+    }
+    String out = String::FromFormat("slots_in_use=%zu elems_used=%zu no_callback=%zu added=%llu removed=%llu gc=%llu: ",
+        used_slots, used_elems, nocb, (unsigned long long)stats.Added, (unsigned long long)stats.Removed,
+        (unsigned long long)stats.GCTimesRun);
+    for (size_t i = 0; i < counts.size() && i < 8; ++i)
+        out.AppendFmt("%s%s=%d", i ? " " : "", counts[i].first.GetCStr(), counts[i].second);
+    return out;
 }
 
 void ManagedObjectPool::PrintStats()

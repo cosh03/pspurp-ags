@@ -82,6 +82,11 @@ public:
     // De-allocate all objects
     void Reset();
     void PrintStats();
+    // objects alive now, and pool slots (the pool vector grows to hold the most objects ever alive)
+    size_t GetObjectCount() const { return objects.GetCount(); }
+    size_t GetSlotCount() const { return objects.size(); }
+    // "type=count ..." of the alive objects, most frequent first (diagnostics)
+    AGS::Common::String CountByType() const;
 
     typedef void (*PfnProcessObject)(int handle, IScriptObject *obj);
     void TraverseManagedObjects(const AGS::Common::String &type, PfnProcessObject proc);

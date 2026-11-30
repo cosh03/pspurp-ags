@@ -20,10 +20,12 @@
 #include <malloc.h>
 #include <SDL.h>
 #include <exception>
+#include <algorithm>
 #include "platform/psp/psp_system.h"
 #include "platform/psp/lastrun.h"
 #include "platform/psp/psp_prefetch.h"
 #include "platform/psp/psp_prof.h"
+#include "platform/psp/psp_bigalloc.h"
 extern "C" {
 #include "platform/psp/psp_exec.h"
 }
@@ -81,8 +83,11 @@ void psp_log(const char *text)
 
 unsigned psp_heap_used_kb(void)
 {
+    // newlib's count holds the whole big-block region; count only what is used in it
     struct mallinfo mi = mallinfo();
-    return (unsigned)(mi.uordblks / 1024);
+    unsigned big_used, big_size, big_largest, big_fb;
+    psp_bigalloc_stats(&big_used, &big_size, &big_largest, &big_fb);
+    return (unsigned)(mi.uordblks / 1024) - big_size + big_used;
 }
 unsigned psp_heap_total_kb(void) { return lr_heap_kb_value(); }
 
@@ -223,16 +228,36 @@ static void *psp_new_fail(size_t n, void *caller)
     psp_log(b);
     throw std::bad_alloc();
 }
+static void (*memory_release)(void);
+static SceUID main_thread_id = -1;
+extern "C" void psp_set_memory_release(void (*fn)(void)) { memory_release = fn; }
+// malloc failed: on the main thread drop the engine caches (sprite / texture / sound) and try again once
+static void *psp_new_retry(size_t n)
+{
+    static int busy;
+    if (!memory_release || busy || sceKernelGetThreadId() != main_thread_id) return nullptr;
+    busy = 1;
+    const unsigned before = psp_heap_used_kb();
+    memory_release();
+    void *p = malloc(n ? n : 1);
+    char b[160];
+    snprintf(b, sizeof b, "low memory: new(%u) failed, caches dropped (%u -> %u KB used), retry %s",
+        (unsigned)n, before, psp_heap_used_kb(), p ? "ok" : "failed");
+    lr_line("note", b);
+    psp_log(b);
+    busy = 0;
+    return p;
+}
 void *operator new(size_t n)
 {
     void *p = malloc(n ? n : 1);
-    if (!p) return psp_new_fail(n, __builtin_return_address(0));
+    if (!p && !(p = psp_new_retry(n))) return psp_new_fail(n, __builtin_return_address(0));
     return p;
 }
 void *operator new[](size_t n)
 {
     void *p = malloc(n ? n : 1);
-    if (!p) return psp_new_fail(n, __builtin_return_address(0));
+    if (!p && !(p = psp_new_retry(n))) return psp_new_fail(n, __builtin_return_address(0));
     return p;
 }
 void operator delete(void *p) noexcept { free(p); }
@@ -259,6 +284,9 @@ void psp_system_init(int *argc, char ***argv)
     scePowerSetClockFrequency(333, 333, 166);
     pspSdkDisableFPUExceptions();
     lr_measure_heap_kb();
+    main_thread_id = sceKernelGetThreadId();
+    // big blocks (sprites, textures, big vectors) get their own region: half the heap, at most 24 MB
+    const unsigned big_kb = psp_bigalloc_init(std::min(lr_heap_kb_value() / 2u, 24u * 1024u));
     std::set_terminate(terminate_handler);
     int ac = *argc;
     char **av = *argv;
@@ -278,7 +306,7 @@ void psp_system_init(int *argc, char ***argv)
     snprintf(lp, sizeof lp, "%s/lastrun.log", game_dir);
     const char *gname = strrchr(game_dir, '/');
     lr_start(lp, "ags", AGS_PSP_VERSION, gname ? gname + 1 : game_dir, game_dir, return_path);
-    lr_printf("mem", "heap_kb=%u", lr_heap_kb_value());
+    lr_printf("mem", "heap_kb=%u big_region_kb=%u", lr_heap_kb_value(), big_kb);
 
     snprintf(lp, sizeof lp, "%s/debuglog", game_dir);
     SceIoStat st;
@@ -316,6 +344,18 @@ unsigned psp_prof_now(void) { return sceKernelGetSystemTimeLow(); }
 
 static void (*sprcache_info)(unsigned *, unsigned *);
 void psp_prof_set_sprcache_info(void (*fn)(unsigned *used_kb, unsigned *max_kb)) { sprcache_info = fn; }
+static void (*objects_info)(unsigned *, unsigned *);
+void psp_prof_set_objects_info(void (*fn)(unsigned *alive, unsigned *slots)) { objects_info = fn; }
+
+unsigned psp_heap_largest_kb(void)
+{
+    // no allocation here (probing with malloc disturbed newlib's heap): the top chunk plus the heap not yet
+    // taken by sbrk is the largest block that is sure to be available
+    struct mallinfo mi = mallinfo();
+    const unsigned total = lr_heap_kb_value() * 1024u;
+    const unsigned unsbrk = total > (unsigned)mi.arena ? total - (unsigned)mi.arena : 0;
+    return (unsbrk + (unsigned)mi.keepcost) / 1024u;
+}
 
 static unsigned frames, worst_us, last_tick;
 static SceUInt64 stat_t0;
@@ -350,6 +390,11 @@ void psp_frame_tick(void)
         unsigned sc_used = 0, sc_max = 0;
         if (sprcache_info) sprcache_info(&sc_used, &sc_max);
         const unsigned used = psp_heap_used_kb(), total = lr_heap_kb_value();
+        unsigned obj_alive = 0, obj_slots = 0;
+        if (objects_info) objects_info(&obj_alive, &obj_slots);
+        const unsigned largest = psp_heap_largest_kb();
+        unsigned big_used, big_size, big_largest, big_fb;
+        psp_bigalloc_stats(&big_used, &big_size, &big_largest, &big_fb);
         char pf[120];
         psp_prefetch_stats(pf, sizeof pf);
         char b[768];
@@ -357,14 +402,14 @@ void psp_frame_tick(void)
         snprintf(b, sizeof b,
             "fps=%u.%u worst_ms=%u ms_script=%u.%u ms_state=%u.%u ms_audiosync=%u.%u ms_update_other=%u.%u ms_scene=%u.%u ms_upload=%u.%u ms_ge=%u.%u ms_gesync=%u.%u "
             "ms_vsync=%u.%u ms_wait=%u.%u ms_sprload=%u.%u audio_pct=%u mix_pct=%u mix_calls=%u spr_loads=%u spr_kb=%u spr_ms=%u "
-            "spr_cache_kb=%u/%u spr_hit_pct=%u heap_free_kb=%u %s",
+            "spr_cache_kb=%u/%u spr_hit_pct=%u heap_free_kb=%u heap_top_kb=%u big_kb=%u/%u big_maxblk_kb=%u big_fallbacks=%u objs=%u/%u %s",
             tenths_fps / 10, tenths_fps % 10, worst_us / 1000, MS(us[PSP_PROF_SCRIPT]), MS(us[PSP_PROF_STATE]),
             MS(us[PSP_PROF_ASYNC]), MS(update), MS(scene), MS(us[PSP_PROF_UPLOAD]),
             MS(us[PSP_PROF_GE]), MS(us[PSP_PROF_GESYNC]), MS(us[PSP_PROF_VSYNC]), MS(us[PSP_PROF_WAIT]),
             MS(us[PSP_PROF_SPRLOAD]), (unsigned)((SceUInt64)us[PSP_PROF_AUDIO] * 100 / wall),
             (unsigned)((SceUInt64)us[PSP_PROF_MIX] * 100 / wall), us[PSP_PROF_MIXN], loads, bytes / 1024,
             us[PSP_PROF_SPRLOAD] / 1000, sc_used, sc_max, look ? (unsigned)((SceUInt64)hits * 100 / look) : 100,
-            total > used ? total - used : 0, pf);
+            total > used ? total - used : 0, largest, big_used, big_size, big_largest, big_fb, obj_alive, obj_slots, pf);
 #undef MS
         lr_stats(b);
         if (log_on) psp_log(b);

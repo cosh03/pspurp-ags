@@ -161,7 +161,15 @@ extern "C" void psp_input_poll(void)
         if (b & PSP_CTRL_UP) cur_y -= s;
         if (b & PSP_CTRL_DOWN) cur_y += s;
     }
-    if (!in_combo) {
+    // Select+L: next screen mode. Select alone still sends Tab, on release, unless L was used meanwhile.
+    static bool select_chord;
+    if (pressed & PSP_CTRL_SELECT) select_chord = false;
+    const bool select_held = (b & PSP_CTRL_SELECT) != 0;
+    if (select_held && (pressed & PSP_CTRL_LTRIGGER)) {
+        select_chord = true;
+        psp_screen_cycle();
+    }
+    if (!in_combo && !select_held) {
         if (pressed & PSP_CTRL_LTRIGGER) jump_target(-1);
         if (pressed & PSP_CTRL_RTRIGGER) jump_target(1);
     }
@@ -180,8 +188,10 @@ extern "C" void psp_input_poll(void)
         if (pressed & PSP_CTRL_START) push_key(true, eAGSKeyCodeEscape);
         if (released & PSP_CTRL_START) push_key(false, eAGSKeyCodeEscape);
     }
-    if (pressed & PSP_CTRL_SELECT) push_key(true, eAGSKeyCodeTab);
-    if (released & PSP_CTRL_SELECT) push_key(false, eAGSKeyCodeTab);
+    if ((released & PSP_CTRL_SELECT) && !select_chord) {
+        push_key(true, eAGSKeyCodeTab);
+        push_key(false, eAGSKeyCodeTab);
+    }
     if (pressed & PSP_CTRL_SQUARE) push_key(true, eAGSKeyCodeSpace);
     if (released & PSP_CTRL_SQUARE) push_key(false, eAGSKeyCodeSpace);
     if (pressed & PSP_CTRL_TRIANGLE) push_key(true, eAGSKeyCodeReturn);
