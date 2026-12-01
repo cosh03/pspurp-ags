@@ -46,19 +46,29 @@ static inline void unlock(int s) { sceKernelCpuResumeIntr(s); }
 static void *region_alloc(struct Region *g, size_t n, void *ra);
 static void region_free(struct Region *g, void *p);
 
+/* Bookkeeping arrays of a region: alloc_caller (uint32) first, 16-byte aligned, then alloc_len (uint16).
+ * They used to be alloc_len then alloc_caller, so with an odd page count alloc_caller sat at a 2-byte offset
+ * and its stores raised an "Address store" exception: on hardware the PSP powered off (heap size, hence the
+ * page count, differs from PPSSPP). */
+#define META_BYTES(pages) (16u + (pages) * (sizeof(uint32_t) + sizeof(uint16_t)))
+static void set_meta(struct Region *g, uint8_t *meta, unsigned pages)
+{
+    g->alloc_caller = (uint32_t *)(((uintptr_t)meta + 15u) & ~(uintptr_t)15u);
+    g->alloc_len = (uint16_t *)(g->alloc_caller + pages);
+    memset(g->alloc_caller, 0, pages * sizeof(uint32_t));
+    memset(g->alloc_len, 0, pages * sizeof(uint16_t));
+}
+
 static unsigned region_init(struct Region *g, unsigned kb)
 {
     unsigned pages = kb * 1024u / PAGE;
     if (pages > 65535u) pages = 65535u;
     while (pages > 256u) {
-        uint8_t *r = __real_malloc(pages * PAGE + PAGE + pages * (sizeof(uint16_t) + sizeof(uint32_t)));
+        uint8_t *r = __real_malloc(pages * PAGE + PAGE + META_BYTES(pages));
         if (r) {
             g->base = (uint8_t *)(((uintptr_t)r + PAGE - 1) & ~(uintptr_t)(PAGE - 1));
             g->end = g->base + pages * PAGE;
-            g->alloc_len = (uint16_t *)g->end;
-            memset(g->alloc_len, 0, pages * sizeof(uint16_t));
-            g->alloc_caller = (uint32_t *)(g->alloc_len + pages);
-            memset(g->alloc_caller, 0, pages * sizeof(uint32_t));
+            set_meta(g, g->end, pages);
             g->npages = pages;
             g->fr[0].start = 0; g->fr[0].len = (uint16_t)pages; g->nfr = 1;
             return pages * PAGE / 1024u;
@@ -76,15 +86,12 @@ unsigned psp_bigalloc_init_room_arena(unsigned kb)
     unsigned pages = kb * 1024u / PAGE;
     while (pages > 64u) {
         uint8_t *b = region_alloc(&regs[0], (size_t)pages * PAGE, __builtin_return_address(0));
-        uint8_t *meta = b ? __real_malloc(pages * (sizeof(uint16_t) + sizeof(uint32_t))) : NULL;
+        uint8_t *meta = b ? __real_malloc(META_BYTES(pages)) : NULL;
         if (b && meta) {
             struct Region *g = &regs[1];
             g->base = b;
             g->end = b + pages * PAGE;
-            g->alloc_len = (uint16_t *)meta;
-            memset(g->alloc_len, 0, pages * sizeof(uint16_t));
-            g->alloc_caller = (uint32_t *)(g->alloc_len + pages);
-            memset(g->alloc_caller, 0, pages * sizeof(uint32_t));
+            set_meta(g, meta, pages);
             g->npages = pages;
             g->fr[0].start = 0; g->fr[0].len = (uint16_t)pages; g->nfr = 1;
             return pages * PAGE / 1024u;
