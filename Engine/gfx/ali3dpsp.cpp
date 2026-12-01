@@ -1331,8 +1331,8 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
     // texture source: VRAM cache copy when possible; the half-size copy for strong downscaling (Smooth mode)
     const bool is_rt = txdata->RenderTarget && tile->vramOff && !tile->vramSize;
     const float scale_x = std::fabs((sx1 - sx0) / tile->dataW()), scale_y = std::fabs((sy1 - sy0) / tile->dataH());
-    const bool smooth = psp_screen_mode == PSP_SCREEN_SHARP && !is_rt;
-    const bool use_mip = smooth && scale_x < 0.6f && scale_y < 0.6f &&
+    const bool smooth = (psp_screen_mode == PSP_SCREEN_SHARP || psp_screen_mode == PSP_SCREEN_STRETCH) && !is_rt;
+    const bool use_mip = smooth && scale_x <= 0.5f && scale_y <= 0.5f &&
         ((tile->mip1 && !tile->mip1Dirty) || build_mip1(tile));
     const uint8_t *base;
     if (use_mip)
@@ -1499,7 +1499,7 @@ void PSPGraphicsDriver::PresentNative()
 {
     const int sw = _srcRect.GetWidth(), sh = _srcRect.GetHeight();
     const int dw = _dstRect.GetWidth(), dh = _dstRect.GetHeight();
-    const bool sharp = psp_screen_mode == PSP_SCREEN_SHARP;
+    const bool sharp = psp_screen_mode == PSP_SCREEN_SHARP || psp_screen_mode == PSP_SCREEN_STRETCH;
     const int k = sharp ? std::max((dw + sw - 1) / sw, (dh + sh - 1) / sh) : 1;
     const bool exact = (dw % sw) == 0 && (dh % sh) == 0 && dw / sw == dh / sh;
     _presentBackbuffer = _screenBackbuffer;
@@ -1523,10 +1523,11 @@ void PSPGraphicsDriver::PresentNative()
         DestroyDDB(_prescaleSurface); // give its VRAM back to the texture cache
         _prescaleSurface = nullptr;
     }
-    // Smooth downscale below 0.75x: first a 2:1 pass on the GE (linear sampling exactly between 2x2 texels =
+    // Smooth downscale to 0.5x or less: first a 2:1 pass on the GE (linear sampling exactly between 2x2 texels =
     // box filter) into a half-size VRAM target, then linear to the screen; a single bilinear pass only reads 2x2
-    // texels per screen pixel and drops thin lines.
-    if (sharp && (dw * 4 < sw * 3) && (dh * 4 < sh * 3) && EnsurePrescale(sw / 2, sh / 2))
+    // texels per screen pixel and drops thin lines there. Above 0.5x a single bilinear pass covers every source
+    // pixel; the half-size pass (used up to 0.75x before) threw detail away and then enlarged it again (blur).
+    if (sharp && (dw * 2 <= sw) && (dh * 2 <= sh) && EnsurePrescale(sw / 2, sh / 2))
     {
         const Size half(sw / 2, sh / 2);
         _prescaleBackbuffer.Linear = true;

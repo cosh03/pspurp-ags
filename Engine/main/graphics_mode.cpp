@@ -660,7 +660,7 @@ void graphics_mode_shutdown()
 #include "platform/psp/psp_system.h"
 #include "util/file.h"
 
-static const char *psp_screen_ids[] = { "nearest", "sharp", "pixel" }; // PSP_SCREEN_* order
+static const char *psp_screen_ids[] = { "nearest", "sharp", "pixel", "stretch" }; // PSP_SCREEN_* order
 
 // game frame bigger than the PSP screen: shown shrunk (no integer scale, so no Pixel-perfect; "Sharp" is "Smooth")
 static bool psp_screen_downscaled()
@@ -673,7 +673,8 @@ static bool psp_screen_downscaled()
 static void psp_screen_apply(bool announce)
 {
     using namespace AGS::Engine::PSPGE;
-    graphics_mode_set_render_frame(psp_screen_mode == PSP_SCREEN_PIXEL ? kFrame_Round : kFrame_Proportional);
+    graphics_mode_set_render_frame(psp_screen_mode == PSP_SCREEN_PIXEL ? kFrame_Round :
+        (psp_screen_mode == PSP_SCREEN_STRETCH ? kFrame_Stretch : kFrame_Proportional));
     if (!announce || !gfxDriver)
         return;
     const Size native = gfxDriver->GetNativeSize();
@@ -681,12 +682,15 @@ static void psp_screen_apply(bool announce)
     if (native.IsNull())
         return;
     const bool integer = (dst.GetWidth() % native.Width) == 0 && (dst.GetHeight() % native.Height) == 0;
-    const int hundredths = (dst.GetWidth() * 100 + native.Width / 2) / native.Width;
+    const int hx = (dst.GetWidth() * 100 + native.Width / 2) / native.Width;
+    const int hy = (dst.GetHeight() * 100 + native.Height / 2) / native.Height;
     String scale = (psp_screen_mode == PSP_SCREEN_PIXEL && integer) ?
-        String::FromFormat("%dx", dst.GetWidth() / native.Width) :
-        String::FromFormat("fill %d.%02dx", hundredths / 100, hundredths % 100);
+        String::FromFormat("%dx", dst.GetWidth() / native.Width) : (hx == hy ?
+        String::FromFormat("fill %d.%02dx", hx / 100, hx % 100) :
+        String::FromFormat("x %d.%02d y %d.%02d", hx / 100, hx % 100, hy / 100, hy % 100));
     const char *name = psp_screen_mode == PSP_SCREEN_SHARP ? (psp_screen_downscaled() ? "Smooth" : "Sharp") :
-        (psp_screen_mode == PSP_SCREEN_PIXEL ? "Pixel-perfect" : "Nearest");
+        (psp_screen_mode == PSP_SCREEN_PIXEL ? "Pixel-perfect" :
+        (psp_screen_mode == PSP_SCREEN_STRETCH ? "Stretch (fill)" : "Nearest"));
     psp_screen_overlay(String::FromFormat("Screen: %s - %s", name, scale.GetCStr()).GetCStr());
 }
 
