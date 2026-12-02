@@ -573,7 +573,7 @@ if (PSP)
         gfx/ali3dpsp.cpp
         gfx/ali3dpsp.h
     )
-    target_link_libraries(engine PUBLIC pspdebug pspgu pspge pspdisplay pspctrl psppower pspaudio psprtc psputility pspvfpu)
+    target_link_libraries(engine PUBLIC pspdebug pspgu pspge pspdisplay pspctrl pspusb psppower pspaudio psprtc psputility pspvfpu)
 elseif (AGS_OPENGLES2)
     target_link_libraries(engine PUBLIC EGL GLESv2 Glad::GladGLES2)
 else()
