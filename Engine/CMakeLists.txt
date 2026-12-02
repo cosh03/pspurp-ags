@@ -563,6 +563,8 @@ if (PSP)
         platform/psp/psp_system.cpp
         platform/psp/psp_system.h
         platform/psp/psp_input.cpp
+        platform/psp/pspurp_remote.c
+        platform/psp/pspurp_remote.h
         platform/psp/psp_prefetch.cpp
         platform/psp/psp_prefetch.h
         ac/psp_targets.cpp

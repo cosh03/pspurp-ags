@@ -648,25 +648,26 @@ HError engine_init_sprites()
             {
                 const unsigned want = (unsigned)std::min<int64_t>(12 * 1024, (int64_t)gs.Width * gs.Height * 2 * 7 / 1024);
                 const unsigned got = psp_bigalloc_init_room_arena(want);
-                lr_printf("mem", "room_arena_kb=%u", got);
+                if (psp_debug_logging()) lr_printf("mem", "room_arena_kb=%u", got);
             }
         }
         // sprite cache from the free heap: keep room for the texture cache, rooms, audio and a margin
         const unsigned free_kb = psp_heap_total_kb() > psp_heap_used_kb() ? psp_heap_total_kb() - psp_heap_used_kb() : 0;
-        const unsigned reserve_kb = usetup.TextureCacheSize + 10 * 1024;
+        // textures of a 16-bit PSP game take far less than the texture cache setting: count at most 4 MB of it
+        const unsigned reserve_kb = std::min<unsigned>(usetup.TextureCacheSize, 4 * 1024) + 10 * 1024;
         unsigned cache_kb = free_kb > reserve_kb ? free_kb - reserve_kb : 0;
         // big sprites live in the big-block region (psp_bigalloc.c): keep the cache inside it, with room for
         // textures and other big buffers, so they do not spill into the small-block heap
         unsigned big_used, big_size, big_largest, big_fb;
         psp_bigalloc_stats(&big_used, &big_size, &big_largest, &big_fb);
         if (big_size > 8u * 1024u)
-            cache_kb = std::min(cache_kb, big_size - 5u * 1024u);
+            cache_kb = std::min(cache_kb, big_size - 1536u);
         cache_kb = std::max(4u * 1024u, std::min(cache_kb, 24u * 1024u));
         if (usetup.SpriteCacheSize > 0 && (unsigned)usetup.SpriteCacheSize != 4u * 1024u)
             cache_kb = usetup.SpriteCacheSize; // set by the game's psp.cfg
         usetup.SpriteCacheSize = cache_kb;
         psp_sprite_cache_base_kb = cache_kb;
-        lr_printf("mem", "heap_free_kb=%u sprite_cache_kb=%u", free_kb, cache_kb);
+        if (psp_debug_logging()) lr_printf("mem", "heap_free_kb=%u sprite_cache_kb=%u", free_kb, cache_kb);
         psp_prof_set_objects_info([](unsigned *alive, unsigned *slots) {
             *alive = (unsigned)pool.GetObjectCount();
             *slots = (unsigned)pool.GetSlotCount();
@@ -1169,7 +1170,7 @@ void engine_read_config(ConfigTree &cfg, ConfigTree *def_cfg)
     String user_cfg_file = find_user_cfg_file();
     Debug::Printf(kDbgMsg_Info, "User config: %s", user_cfg_file.GetCStr());
 #if AGS_PLATFORM_OS_PSP
-    lr_printf("cfg", "user=%s", user_cfg_file.GetCStr());
+    if (psp_debug_logging()) lr_printf("cfg", "user=%s", user_cfg_file.GetCStr());
 #endif
     if (Path::ComparePaths(user_cfg_file, def_cfg_file) != 0 &&
         Path::ComparePaths(user_cfg_file, user_global_cfg_file) != 0)

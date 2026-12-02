@@ -254,6 +254,9 @@ struct ObjectCache
 //   so long as there's at least one object on screen that uses it.
 // NOTE: because of this two-component structure, TextureCache has to override
 // number of ResourceCache's parent methods. This design may probably be improved.
+#if AGS_PLATFORM_OS_PSP
+static unsigned psp_txc_misses; // textures made from sprites (texture cache misses), for the memory lines
+#endif
 class TextureCache :
     public ResourceCache<uint32_t, std::shared_ptr<Texture>>
 {
@@ -316,6 +319,14 @@ public:
             // This may be adjusted, or added more rules, as seems necessary.
             bool skip_rawcache =
                 GetMaxCacheSize() > (3 * (_spriteset.GetMaxCacheSize() / 4));
+#if AGS_PLATFORM_OS_PSP
+            // 32-bit (soft alpha) sprites of a 16-bit PSP game: the 4444 / 8888 texture is all that is drawn,
+            // keeping the raw 32-bit bitmap too took twice the memory (animated smoke layers thrashed the cache)
+            if (game.GetColorDepth() < 32 && sprite_id < game.SpriteInfos.size() &&
+                (game.SpriteInfos[sprite_id].Flags & SPF_ALPHACHANNEL) && game.SpriteInfos[sprite_id].Width *
+                game.SpriteInfos[sprite_id].Height >= 32 * 1024)
+                skip_rawcache = true;
+#endif
 
             if (_spriteset.IsSpriteLoaded(sprite_id) || !skip_rawcache)
             { // if it's already there, or we are not allowed to skip, then cache normally
@@ -335,6 +346,9 @@ public:
             | kTxFlags_HasAlpha * has_alpha));
         if (!txdata)
             return nullptr;
+#if AGS_PLATFORM_OS_PSP
+        psp_txc_misses++;
+#endif
 
         txdata->ID = sprite_id;
         _txRefs[sprite_id] = txdata;
@@ -1402,8 +1416,20 @@ void psp_adjust_sprite_cache()
             bmp_kb(thisroom.WalkAreaMask.get()) + bmp_kb(thisroom.WalkBehindMask.get());
     }
     for (const auto &g : guibg) fixed_kb += bmp_kb(g.Bmp.get());
-    const unsigned headroom_kb = 5 * 1024; // full-screen loads, screen copies, path finding
-    unsigned cap = big_size > fixed_kb + headroom_kb ? big_size - fixed_kb - headroom_kb : 0;
+    // full-screen loads, screen copies, path finding: about four 32-bit screens, 1.5 - 5 MB
+    const Size gres = game.GetGameRes();
+    const unsigned headroom_kb = std::max(1536u, std::min(5u * 1024u, (unsigned)((int64_t)gres.Width * gres.Height * 16 / 1024)));
+    // the texture cache (textures of sprites, by sprite id) and the raw sprite cache share what is left:
+    // textures up to 3/5 of it (20 MB at most). Animated layers of 32-bit sprites are kept only as textures
+    // (see TextureCache::GetOrLoad), so a big texture cache stops reloading their frames from the card.
+    const unsigned tex_cache_kb = (unsigned)(texturecache.GetCacheSize() / 1024);
+    fixed_kb = fixed_kb > tex_cache_kb ? fixed_kb - tex_cache_kb : 0;
+    const unsigned avail = big_size > fixed_kb + headroom_kb ? big_size - fixed_kb - headroom_kb : 0;
+    const unsigned tex_cap = std::max(2048u, std::min(20u * 1024u, avail * 3 / 5));
+    if ((size_t)tex_cap * 1024 != texturecache.GetMaxCacheSize())
+        texturecache.SetMaxCacheSize((size_t)tex_cap * 1024);
+    const unsigned tex_used = std::min(tex_cache_kb, tex_cap);
+    unsigned cap = avail > tex_used ? avail - tex_used : 0;
     cap = std::max(2048u, std::min(cap, psp_sprite_cache_base_kb));
     if ((size_t)cap * 1024 != spriteset.GetMaxCacheSize())
         spriteset.SetMaxCacheSize((size_t)cap * 1024);
@@ -1437,9 +1463,10 @@ void psp_mem_breakdown(char *out, int size)
     for (const auto &g : guiobjbg) gui += bmp_kb(g.Bmp.get());
     for (const auto &t : psp_bg_tex) bgtex += (unsigned)(t.bytes / 1024);
     snprintf(out, size, "sprite_cache=%u room_bg=%u room_masks=%u gui_surfaces=%u textures_ram=%u (room_bg_tex~%u) "
-        "sound_cache=%u pcm_cache=%u",
+        "tex_cache=%u/%u tex_misses=%u%.0u sound_cache=%u pcm_cache=%u",
         (unsigned)(spriteset.GetCacheSize() / 1024), room_bg, room_masks, gui, psp_tex_ram_kb(), bgtex,
-        psp_sound_cache_kb(), psp_pcm_cache_kb());
+        (unsigned)(texturecache.GetCacheSize() / 1024), (unsigned)(texturecache.GetMaxCacheSize() / 1024),
+        psp_txc_misses, 0u, psp_sound_cache_kb(), psp_pcm_cache_kb());
 }
 #endif
 
@@ -1670,11 +1697,16 @@ static void sync_object_texture(ObjTexture &obj, bool has_alpha = false, bool op
     // huge alpha sprites stored 16-bit with screen-door alpha by the app's card copy (32-bit would need one
     // 8+ MB block): a quarter-size texture averages each 4x4 block back into 17 alpha levels (smooth glows)
     {
-        const Bitmap *b = obj.Bmp.get();
-        if (!b && obj.SpriteID != UINT32_MAX && spriteset.DoesSpriteExist(obj.SpriteID)) b = spriteset[obj.SpriteID];
-        const bool screen_door = b && b->GetColorDepth() == 16 && obj.SpriteID != UINT32_MAX &&
-            (game.SpriteInfos[obj.SpriteID].Flags & SPF_HADALPHACHANNEL) &&
-            (int64_t)b->GetWidth() * b->GetHeight() >= 1200 * 1000;
+        // sprite info only: looking at the bitmap here (spriteset[id]) loaded every new animation frame from
+        // the card even when its texture was cached (title screen lag with big animated layers)
+        bool screen_door = false;
+        if (obj.SpriteID != UINT32_MAX && obj.SpriteID < game.SpriteInfos.size())
+        {
+            const SpriteInfo &si = game.SpriteInfos[obj.SpriteID];
+            const int64_t px = obj.Bmp ? (int64_t)obj.Bmp->GetWidth() * obj.Bmp->GetHeight() : (int64_t)si.Width * si.Height;
+            screen_door = (si.Flags & SPF_HADALPHACHANNEL) && !(si.Flags & SPF_ALPHACHANNEL) && px >= 1200 * 1000 &&
+                (!obj.Bmp || obj.Bmp->GetColorDepth() == 16);
+        }
         AGS::Engine::PSPGE::psp_tex_reduce_hint = screen_door ? 4 : 1;
     }
     obj.Ddb = recycle_ddb_sprite(obj.Ddb, obj.SpriteID, obj.Bmp.get(), has_alpha, opaque);
@@ -2914,9 +2946,11 @@ void draw_gui_and_overlays()
 #if AGS_PLATFORM_OS_PSP
                     // a GUI whose background image has real alpha (a vignette or lighting overlay) is composed
                     // on a 32-bit surface, so the alpha reaches the GE (otherwise a hard-edged 16-bit mask)
-                    const int gui_depth = (gui.GetBgImage() > 0 && gui.HasAlphaChannel() &&
-                        spriteset.DoesSpriteExist(gui.GetBgImage()) && spriteset[gui.GetBgImage()]->GetColorDepth() == 32) ?
-                        32 : game.GetColorDepth();
+                    extern bool psp_gui_has_alpha_controls(const AGS::Common::GUIMain &gui);
+                    const int gui_depth = ((gui.GetBgImage() > 0 && gui.HasAlphaChannel() &&
+                        spriteset.DoesSpriteExist(gui.GetBgImage()) && spriteset[gui.GetBgImage()]->GetColorDepth() == 32) ||
+                        (gui.GetBgImage() <= 0 && gui.GetBgColor() <= 0 && gui.HasAlphaChannel() &&
+                         psp_gui_has_alpha_controls(gui))) ? 32 : game.GetColorDepth();
                     recycle_bitmap(gbg.Bmp, gui_depth, gui.GetWidth(), gui.GetHeight(), true);
 #else
                     recycle_bitmap(gbg.Bmp, game.GetColorDepth(), gui.GetWidth(), gui.GetHeight(), true);

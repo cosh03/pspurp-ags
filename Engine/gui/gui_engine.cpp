@@ -17,6 +17,7 @@
 //=============================================================================
 #include "ac/game_version.h"
 #include "ac/gui.h"
+#include "gui/guibutton.h"
 #include "ac/system.h"
 #include "font/fonts.h"
 #include <ctype.h>
@@ -34,6 +35,30 @@ extern int eip_guiobj;
 extern SpriteCache spriteset;
 extern GameSetupStruct game;
 
+#if AGS_PLATFORM_OS_PSP
+// a visible control showing a 32-bit sprite with an alpha channel (buttons, sliders, inventory: their own test)
+bool psp_gui_has_alpha_controls(const GUIMain &gui)
+{
+    for (int i = 0; i < gui.GetControlCount(); ++i)
+    {
+        const GUIObject *c = gui.GetControl(i);
+        const GUIControlType t = gui.GetControlType(i);
+        if (!c || !c->IsVisible() || t == kGUILabel || t == kGUITextBox || t == kGUIListBox)
+            continue; // text controls report antialiased fonts only
+        if (t == kGUIButton)
+        {
+            // only the image counts (HasAlphaChannel is also true for an antialiased text font)
+            const int img = static_cast<const GUIButton *>(c)->GetCurrentImage();
+            if (img > 0 && is_sprite_alpha(img) && spriteset.DoesSpriteExist(img) && spriteset[img]->GetColorDepth() == 32)
+                return true;
+        }
+        else if (c->HasAlphaChannel())
+            return true;
+    }
+    return false;
+}
+#endif
+
 bool GUIMain::HasAlphaChannel() const
 {
     if (this->GetBgImage() > 0)
@@ -46,6 +71,13 @@ bool GUIMain::HasAlphaChannel() const
         // not alpha transparent if there is a background color
         return false;
     }
+#if AGS_PLATFORM_OS_PSP
+    // the PSP card copy runs 32-bit games in 16-bit, but soft sprites keep 32-bit alpha: a transparent GUI
+    // showing one (a glowing candle on a loading screen) must be composed with alpha, else the glow turns
+    // into a solid disc
+    if (game.GetColorDepth() < 24 && psp_gui_has_alpha_controls(*this))
+        return true;
+#endif
     // transparent background, enable alpha blending
     return game.GetColorDepth() >= 24 &&
         // transparent background have alpha channel only since 3.2.0;

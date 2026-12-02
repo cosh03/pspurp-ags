@@ -20,6 +20,7 @@
 #ifndef __AGS_CN_UTIL__FILESTREAM_H
 #define __AGS_CN_UTIL__FILESTREAM_H
 
+#include "platform/platform.h"
 #include <stdio.h>
 #include <functional>
 #include "util/bufferedstream.h"
@@ -95,6 +96,15 @@ private:
     bool          _ownHandle = false;
     FileOpenMode  _openMode = kFile_None;
     StreamMode    _workMode = kStream_None;
+#if AGS_PLATFORM_OS_PSP
+    // Sleep/resume invalidates open memory stick handles: read-only files remember their position and are
+    // reopened there after a resume (or after a failed read), so streams (game data, audio.vox, streamed
+    // music, ...) carry on instead of failing or blocking forever.
+    String        _cmode;
+    mutable soff_t   _pspPos = 0;
+    mutable unsigned _pspGen = 0;
+    bool    Revive(bool force) const;
+#endif
 };
 
 

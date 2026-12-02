@@ -44,6 +44,7 @@ PSP_HEAP_SIZE_KB(-3072);
 
 #if __has_include("platform/psp/psp_version.h")
 #include "platform/psp/psp_version.h"
+#include "platform/psp/pspurp_remote.h"
 #endif
 #ifndef AGS_PSP_VERSION
 #define AGS_PSP_VERSION "dev"
@@ -88,6 +89,19 @@ void psp_log(const char *text)
 
 static unsigned reserved_kb; // test builds (psp_reserve_kb), not counted as used
 
+// Detailed logging (stats, hitches, events, memory per room, thread stacks, startup trace, clips, switches) only
+// with the shared PSPURP debug flag: developer mode (ms0:/PSP/GAME/PSPURP/dev.txt) or ms0:/PSP/PSPURP/debug.txt.
+// Read once at startup. Without it lastrun.log keeps start, milestones, notes, exit / error / crash and OOM memory.
+static int debug_logging = 0;
+extern "C" int psp_debug_logging(void) { return debug_logging; }
+static void psp_read_debug_flag(void)
+{
+    static const char *const files[] = { "ms0:/PSP/GAME/PSPURP/dev.txt", "ms0:/PSP/PSPURP/debug.txt" };
+    SceIoStat st;
+    for (const char *f : files)
+        if (sceIoGetstat(f, &st) >= 0) { debug_logging = 1; return; }
+}
+
 // Switches for hardware A/B tests, read from psp.cfg ("key=value" anywhere in it) before anything starts:
 //   psp_min_stack_kb   (0)    every other thread created gets at least this much stack (0 = as asked)
 //   psp_audio_stack_kb (256)  stack of SDL's audio thread and of pthreads (the audio core thread)
@@ -96,9 +110,10 @@ static unsigned reserved_kb; // test builds (psp_reserve_kb), not counted as use
 //   psp_audio_off      (0)    no audio at all
 //   psp_log_sync       (0)    1: every lastrun.log line written at once; 0: buffered, written every <= 500 ms
 //   psp_prefetch       (1)    background sprite reads (0: off)
+//   psp_test_resume    (0)    test builds: after N s act as if the PSP had just woken up (file reopen path)
 static int sw_min_stack_kb = 0, sw_audio_stack_kb = 256;
 extern "C" { int psp_sw_resampler = 1, psp_sw_audio_late = 1, psp_sw_audio_off = 0, psp_sw_prefetch = 1; }
-static int sw_log_sync = 0;
+static int sw_log_sync = 0, sw_test_resume = 0;
 static void psp_read_switches(void)
 {
     char p[320];
@@ -124,6 +139,7 @@ static void psp_read_switches(void)
     psp_sw_audio_off = get("psp_audio_off", psp_sw_audio_off);
     psp_sw_prefetch = get("psp_prefetch", psp_sw_prefetch);
     sw_log_sync = get("psp_log_sync", sw_log_sync);
+    sw_test_resume = get("psp_test_resume", sw_test_resume);
 }
 unsigned psp_heap_used_kb(void)
 {
@@ -141,6 +157,7 @@ unsigned psp_heap_total_kb(void) { return lr_heap_kb_value(); }
 // so a thread that runs out of stack (a silent power-off on hardware) shows up before it happens
 static void psp_log_thread_stacks(void)
 {
+    if (!debug_logging) return;
     static SceUID ids[48];
     int count = 0;
     if (sceKernelGetThreadmanIdList(SCE_KERNEL_TMID_Thread, ids, 48, &count) < 0) return;
@@ -175,7 +192,7 @@ static void psp_eip_trace(int eip)
 
 void psp_milestone(const char *name)
 {
-    if (!strcmp(name, "start")) psp_eip_hook = psp_eip_trace;
+    if (!strcmp(name, "start") && debug_logging) psp_eip_hook = psp_eip_trace;
     if (!strcmp(name, "first_frame")) psp_eip_hook = nullptr;
     const unsigned t = lr_tenths();
     lr_printf("milestone", "%s t=%u.%u heap_used_kb=%u", name, t / 10, t % 10, psp_heap_used_kb());
@@ -220,8 +237,8 @@ static void fatal_screen(const char *msg)
     psp_log(msg);
     sceGuSync(0, 0);
     pspDebugScreenInitEx((void *)0x44000000, PSP_DISPLAY_PIXEL_FORMAT_8888, 1);
-    pspDebugScreenSetBackColor(0xFF000066);
-    pspDebugScreenSetTextColor(0xFFFFFFFF);
+    pspDebugScreenSetBackColor(0xFF1E1212);   /* PSPURP theme bg #12121E (pspurp-theme/theme.json) */
+    pspDebugScreenSetTextColor(0xFFF2ECEC);
     pspDebugScreenClear();
     pspDebugScreenSetXY(0, 1);
     pspDebugScreenPrintf(" AGS player error:\n\n");
@@ -243,6 +260,7 @@ static void fatal_screen(const char *msg)
     for (int i = 0; i < 3600 && !home_requested; i++) {
         sceDisplayWaitVblankStart();
         sceCtrlPeekBufferPositive(&pad, 1);
+        pspurp_remote_apply(&pad);
         if (!(pad.Buttons & 0xF3F9)) released = 1;
         else if (released && i > 30) break;
     }
@@ -565,12 +583,17 @@ void psp_system_init(int *argc, char ***argv)
     lr_printf("mem", "heap_kb=%u big_region_kb=%u", lr_heap_kb_value(), big_kb);
     psp_install_crash_handler();
     psp_read_switches();
+    psp_read_debug_flag();
+    if (debug_logging)
+    {
+    lr_line("debug", "on");
     lr_printf("switches", "min_stack_kb=%d audio_stack_kb=%d resampler=%d audio_late=%d audio_off=%d log_sync=%d "
         "prefetch=%d", sw_min_stack_kb, sw_audio_stack_kb, psp_sw_resampler, psp_sw_audio_late, psp_sw_audio_off,
         sw_log_sync, psp_sw_prefetch);
     lr_printf("power", "battery_pct=%d battery_mv=%d charging=%d external=%d cpu_mhz=%d temp=%d",
         scePowerGetBatteryLifePercent(), scePowerGetBatteryVolt(), scePowerIsBatteryCharging(),
         scePowerIsPowerOnline(), scePowerGetCpuClockFrequencyInt(), scePowerGetBatteryTemp());
+    }
     lr_set_sync(sw_log_sync);
     {
         extern void (*psp_common_milestone)(const char *name);
@@ -656,6 +679,18 @@ static void hitch_sample(unsigned dt)
     for (int i = 0; i < HC_N - 1; i++) if (d[i] > bv) { bv = d[i]; best = i; }
     hc_count[best]++;
     hc_total++;
+    // debug mode: each hitch (frame over 33 ms) with its cause and the biggest shares (finds periodic hitches)
+    if (debug_logging && dt > 33000u)
+    {
+        static const char *nm[] = { "spr", "audio", "sndopen", "script", "roomload", "state", "scene", "upload", "ge",
+            "vsync", "other" };
+        static unsigned n = 0;
+        if (n++ < 400)
+            lr_printf("hitch", "t=%u.%u ms=%u cause=%s spr=%u audio=%u script=%u state=%u scene=%u upload=%u ge=%u vsync=%u",
+                lr_tenths() / 10, lr_tenths() % 10, dt / 1000, nm[best], d[HC_SPR] / 1000, d[HC_AUDIO] / 1000,
+                d[HC_SCRIPT] / 1000, d[HC_STATE] / 1000, d[HC_SCENE] / 1000, d[HC_UPLOAD] / 1000, d[HC_GE] / 1000,
+                d[HC_VSYNC] / 1000);
+    }
 }
 
 static void log_mem_breakdown(const char *when)
@@ -676,12 +711,18 @@ static void log_mem_breakdown(const char *when)
 void psp_frame_tick(void)
 {
     lr_flush_due();
+    if (sw_test_resume > 0 && lr_tenths() >= (unsigned)sw_test_resume * 10)
+    {
+        sw_test_resume = 0;
+        psp_resume_gen++;
+        lr_printf("note", "psp_test_resume: simulated wake-up");
+    }
     frames++;
     {
         static int last_room = -1000;
         static unsigned room_t0;
-        if (displayed_room != last_room) { last_room = displayed_room; log_mem_breakdown("room"); room_t0 = sceKernelGetSystemTimeLow(); }
-        else if (room_t0 && sceKernelGetSystemTimeLow() - room_t0 > 2000000u) { room_t0 = 0; psp_log_room_objects(); log_mem_breakdown("room+5s"); }
+        if (displayed_room != last_room) { last_room = displayed_room; if (debug_logging) log_mem_breakdown("room"); room_t0 = sceKernelGetSystemTimeLow(); }
+        else if (room_t0 && sceKernelGetSystemTimeLow() - room_t0 > 2000000u) { room_t0 = 0; psp_log_room_objects(); if (debug_logging) log_mem_breakdown("room+5s"); }
     }
     const unsigned now32 = sceKernelGetSystemTimeLow();
     if (last_tick && now32 - last_tick > worst_us) worst_us = now32 - last_tick;
@@ -741,18 +782,18 @@ void psp_frame_tick(void)
             us[PSP_PROF_SPRLOAD] / 1000, sc_used, sc_max, look ? (unsigned)((SceUInt64)hits * 100 / look) : 100,
             total > used ? total - used : 0, largest, big_used, big_size, big_largest, big_fb, obj_alive, obj_slots, pf);
 #undef MS
-        lr_stats(b);
+        if (debug_logging) lr_stats(b);
         // script-heavy window: name the engine functions the scripts spent their time in
         {
             char top[200];
             psp_api_prof_report(top, sizeof top);
             const unsigned script_us = us[PSP_PROF_SCRIPT] > us[PSP_PROF_ROOM] ? us[PSP_PROF_SCRIPT] - us[PSP_PROF_ROOM] : 0;
-            if (n && script_us / n >= 15000u)
+            if (debug_logging && n && script_us / n >= 15000u)
                 lr_printf("event", "t=%u.%u script_ms=%u room=%d top=%s", lr_tenths() / 10, lr_tenths() % 10,
                     script_us / n / 1000, displayed_room, top);
         }
         // a short event line for a bad window, to tie drops to game moments
-        if (worst_us > 500000u || tenths_fps < 300u)
+        if (debug_logging && (worst_us > 500000u || tenths_fps < 300u))
             lr_printf("event", "t=%u.%u slow fps=%u.%u worst_ms=%u room=%d", lr_tenths() / 10, lr_tenths() % 10,
                 tenths_fps / 10, tenths_fps % 10, worst_us / 1000, displayed_room);
         if (log_on) psp_log(b);

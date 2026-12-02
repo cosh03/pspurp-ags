@@ -61,7 +61,13 @@ const void *SDLResampler::Convert(const void *data, size_t sz, size_t &out_sz)
 //-----------------------------------------------------------------------------
 // SDLDecoder
 //-----------------------------------------------------------------------------
+#if AGS_PLATFORM_OS_PSP
+// 16 KB per decode: the audio thread runs above the game's priority, and a 64 KB Ogg decode (20-25 ms in
+// one go) held up a frame every few seconds (a regular hitch); four times as many short bursts do not
+const auto SampleDefaultBufferSize = 16 * 1024;
+#else
 const auto SampleDefaultBufferSize = 64 * 1024;
+#endif
 
 SDLDecoder::SDLDecoder(std::shared_ptr<std::vector<uint8_t>> &data,
     const AGS::Common::String &ext_hint, bool repeat)

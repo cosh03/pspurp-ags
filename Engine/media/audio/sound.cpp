@@ -16,6 +16,7 @@
 extern "C" {
 #include "platform/psp/lastrun.h"
 }
+#include "platform/psp/psp_system.h"
 #endif
 #include "media/audio/sound.h"
 #include <list>
@@ -133,7 +134,7 @@ std::unique_ptr<SoundClip> load_sound_clip(const AssetPath &apath, const char *e
     {
         // the first clips opened (format, size, streamed or not): what was playing when a run died
         static int logged = 0;
-        if (logged < 8)
+        if (logged < 8 && psp_debug_logging())
         {
             logged++;
             lr_printf("clip", "%s type=%s size_kb=%u %s", apath.Name.GetCStr(), ext_hint.GetCStr(),
@@ -164,7 +165,7 @@ std::unique_ptr<SoundClip> load_sound_clip(const AssetPath &apath, const char *e
 #if AGS_PLATFORM_OS_PSP
     {
         static int logged = 0;
-        if (logged++ < 8) lr_printf("clip_ready", "%s slot=%d", apath.Name.GetCStr(), slot);
+        if (logged++ < 8 && psp_debug_logging()) lr_printf("clip_ready", "%s slot=%d", apath.Name.GetCStr(), slot);
     }
 #endif
     if (slot < 0) { return nullptr; }

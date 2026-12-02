@@ -36,8 +36,9 @@ class OpenAlSource
 public:
     // Max sound buffers to queue before/during processing
 #if AGS_PLATFORM_OS_PSP
-    // more decoded audio queued per source: the decoder thread can be held up by the main thread on the PSP
-    static const ALuint MaxQueue = 3;
+    // more decoded audio queued per source: the decoder thread can be held up by the main thread on the PSP;
+    // 12 buffers of 16 KB (about 1.1 s at 44.1 kHz stereo): small decode bursts (see SampleDefaultBufferSize)
+    static const ALuint MaxQueue = 12;
 #else
     static const ALuint MaxQueue = 2;
 #endif

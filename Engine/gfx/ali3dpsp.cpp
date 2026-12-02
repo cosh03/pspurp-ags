@@ -675,7 +675,9 @@ bool PSPGraphicsDriver::SetVsyncImpl(bool enabled, bool &vsync_res)
 
 uint64_t PSPGraphicsDriver::GetAvailableTextureMemory()
 {
-    return vram_free_total();
+    // textures live in main RAM (VRAM only caches copies of the ones in use): the engine's texture cache was
+    // limited to 2/3 of the free VRAM (about 1 MB), so animation frames were rebuilt from sprites all the time
+    return 0;
 }
 
 int PSPGraphicsDriver::GetCompatibleBitmapFormat(int color_depth)
@@ -773,7 +775,8 @@ Texture *PSPGraphicsDriver::CreateTexture(int width, int height, int color_depth
                 t->reduce = psp_tex_reduce_hint;
             // big 32-bit textures with alpha (lighting / vignette overlays: smooth gradients) keep 8 bits per
             // channel; 4444's 16 alpha levels band visibly there
-            if (t->psm == GU_PSM_4444 && t->dataW() * t->dataH() >= 64 * 1024)
+            // (above 200K texels: full-screen overlays; animated layers below that stay 4444, half the memory)
+            if (t->psm == GU_PSM_4444 && t->dataW() * t->dataH() >= 200 * 1024)
                 t->psm = GU_PSM_8888;
             // half-size textures of masked (5551) images become 4444: the share of opaque texels in each
             // 2x2 block becomes alpha (antialiased edges; screen-door alpha patterns become real alpha)
@@ -987,8 +990,16 @@ void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *
         }
     }
     if (tile->psm != GU_PSM_T8 && tile->psm != GU_PSM_5650)
-        bleed_transparent(tile, x0 / tile->reduce, (x1 + tile->reduce - 1) / tile->reduce,
-            y0 / tile->reduce, (y1 + tile->reduce - 1) / tile->reduce);
+    {
+        const int bx0 = x0 / tile->reduce, bx1 = (x1 + tile->reduce - 1) / tile->reduce;
+        const int by0 = y0 / tile->reduce, by1 = (y1 + tile->reduce - 1) / tile->reduce;
+        if (tile->bleedX1 <= tile->bleedX0) { tile->bleedX0 = bx0; tile->bleedX1 = bx1; tile->bleedY0 = by0; tile->bleedY1 = by1; }
+        else
+        {
+            tile->bleedX0 = std::min(tile->bleedX0, bx0); tile->bleedX1 = std::max(tile->bleedX1, bx1);
+            tile->bleedY0 = std::min(tile->bleedY0, by0); tile->bleedY1 = std::max(tile->bleedY1, by1);
+        }
+    }
     if ((uintptr_t)tile->data < 0x40000000u)
         sceKernelDcacheWritebackRange(tile->data, tile->memSize());
     tile->dirty = true;
@@ -1332,6 +1343,18 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
     const bool is_rt = txdata->RenderTarget && tile->vramOff && !tile->vramSize;
     const float scale_x = std::fabs((sx1 - sx0) / tile->dataW()), scale_y = std::fabs((sy1 - sy0) / tile->dataH());
     const bool smooth = (psp_screen_mode == PSP_SCREEN_SHARP || psp_screen_mode == PSP_SCREEN_STRETCH) && !is_rt;
+    // drawn filtered: transparent texels uploaded since the last time get their neighbours' colour first
+    if (tile->bleedX1 > tile->bleedX0 && !is_rt && tile->data &&
+        ((_smoothScaling && bmpToDraw->GetUseResampler() && bmpToDraw->GetSizeToRender() != bmpToDraw->GetSize()) ||
+         (smooth && (scale_x < 0.95f || scale_y < 0.95f)) || tile->reduce > 2))
+    {
+        bleed_transparent(tile, tile->bleedX0, tile->bleedX1, tile->bleedY0, tile->bleedY1);
+        tile->bleedX0 = tile->bleedX1 = 0;
+        if ((uintptr_t)tile->data < 0x40000000u)
+            sceKernelDcacheWritebackRange(tile->data, tile->memSize());
+        tile->dirty = true;
+        tile->mip1Dirty = true;
+    }
     const bool use_mip = smooth && scale_x <= 0.5f && scale_y <= 0.5f &&
         ((tile->mip1 && !tile->mip1Dirty) || build_mip1(tile));
     const uint8_t *base;

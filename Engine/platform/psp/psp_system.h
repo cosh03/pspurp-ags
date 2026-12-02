@@ -28,6 +28,8 @@ int psp_quit_requested(void);
 // Engine log line (only when the game folder holds a file named "debuglog"); appended per line.
 void psp_log(const char *text);
 int psp_log_enabled(void);
+// 1 when the PSPURP debug flag is set (developer mode dev.txt or ms0:/PSP/PSPURP/debug.txt): detailed lastrun.log
+int psp_debug_logging(void);
 // Reads the pad and feeds AGS with virtual mouse / key events (called from the SDL event pump).
 void psp_input_poll(void);
 // Per-frame hook from the render loop (fps / heap stats into lastrun.log)

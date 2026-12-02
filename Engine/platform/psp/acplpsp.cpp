@@ -55,7 +55,7 @@ void AGSPSP::ReadConfiguration(ConfigTree &cfg)
     CfgWriteString(cfg, "graphics", "game_scale_fs", "proportional");
     CfgWriteInt(cfg, "graphics", "vsync", 0);
     CfgWriteInt(cfg, "graphics", "sprite_cache_size", 4 * 1024);   // KB
-    CfgWriteInt(cfg, "graphics", "texture_cache_size", 8 * 1024);  // KB (16-bit textures in RAM)
+    CfgWriteInt(cfg, "graphics", "texture_cache_size", 10 * 1024); // KB (16-bit textures in RAM)
     CfgWriteString(cfg, "graphics", "filter", "StdScale");
     CfgWriteInt(cfg, "graphics", "render_at_screenres", 0);
     CfgWriteInt(cfg, "sound", "cache_size", 2 * 1024);             // KB
@@ -87,7 +87,7 @@ void AGSPSP::ReadConfiguration(ConfigTree &cfg)
     // Ogg Vorbis decoder: SDL_sound's stb_vorbis (default, correct on hardware) or Tremor with [sound] vorbis=tremor
     // (played wrongly on the real PSP with d6232f1; fine in PPSSPP)
     psp_vorbis_use_stb = CfgReadString(cfg, "sound", "vorbis").CompareNoCase("tremor") != 0;
-    lr_printf("audio", "vorbis=%s", psp_vorbis_use_stb ? "stb_vorbis" : "tremor");
+    if (psp_debug_logging()) lr_printf("audio", "vorbis=%s", psp_vorbis_use_stb ? "stb_vorbis" : "tremor");
 }
 
 void AGSPSP::DisplayAlert(const char *text, ...)

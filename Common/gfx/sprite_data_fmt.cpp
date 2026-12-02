@@ -214,6 +214,13 @@ static PixelBuffer ReadSpriteDataImpl(const SpriteDatHeader &hdr, Stream *in, bo
     ImBufferPtr im_data(image.GetData(), image.GetDataSize(), bpp, image.GetStride());
     // (Optional) Handle storage options, reverse
     std::vector<uint8_t> indexed_buf;
+    std::vector<uint8_t> argb4444_buf;
+    const bool argb4444 = hdr.SFormat == kSprFmt_PspArgb4444 && bpp == 4;
+    if (argb4444)
+    {
+        argb4444_buf.resize((size_t)w * h * 2);
+        im_data = ImBufferPtr(argb4444_buf.data(), argb4444_buf.size(), 2, w * 2);
+    }
     std::array<uint32_t, 256> palette {};
     uint32_t pal_bpp = GetPaletteBPP(hdr.SFormat);
     if (pal_bpp > 0)
@@ -270,6 +277,20 @@ static PixelBuffer ReadSpriteDataImpl(const SpriteDatHeader &hdr, Stream *in, bo
         PixelOp::ReadPixelData(in, im_data.Buf, hdr.Width, hdr.Height, im_data.BPP, im_data.Stride);
     }
     // Finally revert storage options
+    if (argb4444)
+    {
+        const uint8_t *s = argb4444_buf.data();
+        for (int y = 0; y < h; ++y)
+        {
+            uint32_t *d = reinterpret_cast<uint32_t *>(image.GetLine(y));
+            for (int x = 0; x < w; ++x, s += 2)
+            {
+                const uint32_t v = s[0] | (s[1] << 8);
+                d[x] = (((v >> 12) & 0xF) * 0x11u << 24) | (((v >> 8) & 0xF) * 0x11u << 16) |
+                    (((v >> 4) & 0xF) * 0x11u << 8) | ((v & 0xF) * 0x11u);
+            }
+        }
+    }
     // If we have a palette, and destination image depth is more than 8-bit,
     // then convert it back from the indexed bitmap
     if (pal_bpp > 0 && bpp > 1)

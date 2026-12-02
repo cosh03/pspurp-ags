@@ -22,6 +22,7 @@
 #include "ac/sys_events.h"
 #include "platform/psp/psp_system.h"
 #include "platform/psp/lastrun.h"
+#include "platform/psp/pspurp_remote.h"
 
 using namespace AGS::Common;
 
@@ -113,6 +114,7 @@ extern "C" void psp_input_poll(void)
 
     SceCtrlData pad;
     if (sceCtrlPeekBufferPositive(&pad, 1) <= 0) return;
+    pspurp_remote_apply(&pad);   // PSPURP developer mode: buttons / stick sent from the PC (press.sh, stick.sh)
     const unsigned b = pad.Buttons;
     const unsigned pressed = b & ~prev_buttons, released = prev_buttons & ~b;
 

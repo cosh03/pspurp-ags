@@ -53,7 +53,10 @@ enum SpriteFormat
     // Encoded as a 8-bit colormap with palette of 32-bit ARGB values
     kSprFmt_PaletteArgb8888 = 33,
     // Encoded as a 8-bit colormap with palette of 16-bit RGB565 values
-    kSprFmt_PaletteRgb565   = 34
+    kSprFmt_PaletteRgb565   = 34,
+    // PSPURP card copies (app repack v5): a 32-bit sprite stored as 16-bit ARGB4444 (A in the top nibble),
+    // expanded to 32-bit ARGB on load; half the size of soft-alpha sprites the PSP draws as 4444 textures
+    kSprFmt_PspArgb4444     = 0x40
 };
 
 enum SpriteCompression

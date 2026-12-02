@@ -62,6 +62,9 @@ struct PSPTextureTile : public TextureTile
     uint8_t *mip1 = nullptr;  // half-size 2x2 box-filtered copy, made on demand for strong downscaling (RAM)
     int mip1Stride = 0;
     bool mip1Dirty = true;    // data changed since mip1 was made
+    // rows / columns (data texels) uploaded since the last colour bleed of transparent texels; the bleed only
+    // matters for linear filtering, so it runs when the texture is first drawn filtered (not on every upload)
+    int bleedX0 = 0, bleedY0 = 0, bleedX1 = 0, bleedY1 = 0;
     size_t memSize() const;
 };
 

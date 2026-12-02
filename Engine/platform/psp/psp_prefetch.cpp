@@ -55,10 +55,22 @@ struct Lock
     ~Lock() { sceKernelCpuResumeIntr(intr); }
 };
 
+} // namespace
+extern "C" volatile unsigned psp_resume_gen;
+namespace {
+unsigned fd_gen;
+
 bool read_at(int64_t off, uint8_t *buf, uint32_t len)
 {
+    // a handle opened before a sleep is dead after the resume: reopen first
+    if (fd >= 0 && fd_gen != psp_resume_gen)
+    {
+        sceIoClose(fd);
+        fd = -1;
+    }
     for (int attempt = 0; attempt < 2; ++attempt)
     {
+        if (fd < 0) fd_gen = psp_resume_gen;
         if (fd < 0)
             fd = sceIoOpen(file_path, PSP_O_RDONLY, 0);
         if (fd < 0)
@@ -133,7 +145,7 @@ extern "C" void psp_prefetch_init(const char *path, long long base)
             sceKernelStartThread(thread, 0, NULL);
     }
     enabled = thread >= 0;
-    lr_printf("prefetch", "file=%s base=%lld %s", path, base, enabled ? "on" : "off");
+    if (psp_debug_logging()) lr_printf("prefetch", "file=%s base=%lld %s", path, base, enabled ? "on" : "off");
 }
 
 extern "C" void psp_prefetch_request(int index, long long off, unsigned len)
