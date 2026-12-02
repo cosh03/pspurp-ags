@@ -11,6 +11,8 @@
 // A game's controls.cfg (PSPURP format, docs/CONTROLS.md in pspurp-launcher) remaps the buttons:
 //   click:left/right/middle, key:<name>, cursor:up/down/left/right/prev/next, none; stick = mouse/dpad/off.
 //   Without the file everything above is unchanged. Reserved: Select+L, Select+Square/Triangle, L+R+Start, HOME.
+//   The HOME menu's Controls page rewrites controls.cfg and signals (PSPURP_CTL event flag): the mapping is rebuilt
+//   live, held buttons released first; buttons still held across the swap stay silent until let go.
 // Events are pushed into SDL's queue in window coordinates (480x272), the same way AGS
 // emulates a mouse for touch screens, so the engine sees an ordinary mouse.
 //
@@ -105,6 +107,9 @@ static int ctl_stick = STICK_MOUSE;
 static InAct ctl_act[PCTL_N][2 * PCTL_MAX_ACTS];
 static int ctl_n[PCTL_N];
 static SceUInt64 ctl_t0[PCTL_N];
+static unsigned ctl_mute;   // buttons held across a live reload: ignored until released
+static bool select_chord, chord_sq, chord_tri;   // Select chords (both modes)
+static eAGSKeyCode square_key = eAGSKeyCodeSpace, triangle_key = eAGSKeyCodeReturn;   // built-in mode keys held
 
 static int ags_key_by_name(const char *n)
 {
@@ -153,10 +158,14 @@ static void ctl_add(int i, const char *value)
     }
 }
 
-static void ctl_load(void)
+// (re)builds the mapping from the game's controls.cfg; returns the preset id for the log
+static const char *ctl_load(void)
 {
-    pspurp_controls c;
-    if (!pspurp_controls_load(&c, psp_game_dir(), "ags")) return;   // no controls.cfg: built-in behaviour
+    static pspurp_controls c;
+    ctl_on = false;
+    ctl_stick = STICK_MOUSE;
+    for (int i = 0; i < PCTL_N; i++) ctl_n[i] = 0;
+    if (!pspurp_controls_load(&c, psp_game_dir(), "ags")) return "built-in";   // no controls.cfg: built-in behaviour
     pspurp_controls_fill(&c, pspurp_controls_default_preset("ags"), 0);  // inputs still unset: today's defaults
     for (int i = 0; i < PCTL_N; i++) {
         ctl_add(i, c.act[i]);
@@ -167,6 +176,7 @@ static void ctl_load(void)
     ctl_on = true;
     lr_printf("note", "controls: %s (preset %s, stick %s) CROSS=%s CIRCLE=%s", c.name[0] ? c.name : "game",
               c.preset[0] ? c.preset : "-", c.stick[0] ? c.stick : "mouse", c.act[PCTL_CROSS], c.act[PCTL_CIRCLE]);
+    return c.preset[0] ? c.preset : "-";
 }
 
 static void ctl_fire(int i, bool down)
@@ -174,6 +184,10 @@ static void ctl_fire(int i, bool down)
     static const float nx[4] = { 0, 0, -1, 1 }, ny[4] = { -1, 1, 0, 0 };
     for (int k = 0; k < ctl_n[i]; k++) {
         const InAct &x = ctl_act[i][k];
+#ifdef PCTL_RELOAD_SELFTEST
+        if (down) lr_printf("note", "ctl: %s -> %s %d", pspurp_ctl_names[i],
+                            x.type == ACT_CLICK ? "click" : x.type == ACT_KEY ? "key" : x.type == ACT_NUDGE ? "nudge" : "jump", x.arg);
+#endif
         switch (x.type) {
         case ACT_CLICK: push_button(down, x.arg); break;
         case ACT_KEY: push_key(down, (eAGSKeyCode)x.arg); break;
@@ -197,6 +211,28 @@ static void ctl_glide(unsigned b, SceUInt64 now, float dt)
     }
 }
 
+// live reload: let go of everything the old mapping holds down, so no click / key sticks across the swap
+static void release_held(unsigned held)
+{
+    held &= ~ctl_mute;
+    if (ctl_on) {
+        for (int i = 0; i < PCTL_N; i++) {
+            if (i == PCTL_SELECT || !(held & pspurp_ctl_masks[i])) continue;   // Select fires on release only
+            if ((i == PCTL_SQUARE && chord_sq) || (i == PCTL_TRIANGLE && chord_tri))
+                push_key(false, i == PCTL_SQUARE ? eAGSKeyCodeF5 : eAGSKeyCodeF7);
+            else ctl_fire(i, false);
+        }
+    } else {
+        if (held & PSP_CTRL_CROSS) push_button(false, SDL_BUTTON_LEFT);
+        if (held & PSP_CTRL_CIRCLE) push_button(false, SDL_BUTTON_RIGHT);
+        if (held & PSP_CTRL_START) push_key(false, eAGSKeyCodeEscape);
+        if (held & PSP_CTRL_SQUARE) push_key(false, square_key);
+        if (held & PSP_CTRL_TRIANGLE) push_key(false, triangle_key);
+    }
+    chord_sq = chord_tri = false;
+    select_chord = true;   // a Select held across the swap sends nothing on release
+}
+
 extern "C" volatile unsigned psp_resume_gen;
 
 extern "C" void psp_input_poll(void)
@@ -214,6 +250,7 @@ extern "C" void psp_input_poll(void)
         inited = true;
         last_t = now;
         ctl_load();
+        pspurp_controls_watch(psp_game_dir());
     }
     float dt = (float)(now - last_t) / 1000000.f;
     if (dt > 0.1f) dt = 0.1f;
@@ -230,7 +267,15 @@ extern "C" void psp_input_poll(void)
         if (sy < -64) b |= PSP_CTRL_UP;
         if (sy > 64) b |= PSP_CTRL_DOWN;
     }
-    const unsigned pressed = b & ~prev_buttons, released = prev_buttons & ~b;
+    if (pspurp_controls_changed()) {   // the HOME menu rewrote controls.cfg
+        release_held(prev_buttons);
+        const char *preset = ctl_load();
+        lr_printf("note", "controls: reloaded (preset %s)", preset);
+        ctl_mute = prev_buttons = b;
+    }
+    ctl_mute &= b;
+    const unsigned pressed = b & ~prev_buttons, released = prev_buttons & ~b & ~ctl_mute;
+    const unsigned live = b & ~ctl_mute;   // held, and pressed since the last reload
 
     // quit combo: L + R + Start held 1 s
     const unsigned combo = PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_START;
@@ -265,7 +310,6 @@ extern "C" void psp_input_poll(void)
     if (ctl_on) {
         // Select chords stay reserved: Select+L screen mode, Select+Square F5, Select+Triangle F7;
         // L / R / Start actions are held back while L+R are down (quit combo); Select's action fires on release.
-        static bool select_chord, chord_sq, chord_tri;
         if (pressed & PSP_CTRL_SELECT) select_chord = false;
         const bool select_held = (b & PSP_CTRL_SELECT) != 0;
         if (select_held && (pressed & PSP_CTRL_LTRIGGER)) {
@@ -295,7 +339,7 @@ extern "C" void psp_input_poll(void)
             if (down && i == PCTL_START && in_combo) continue;
             ctl_fire(i, down);
         }
-        ctl_glide(b, now, dt);
+        ctl_glide(live, now, dt);
         if (cur_x < 0) cur_x = 0;
         if (cur_y < 0) cur_y = 0;
         if (cur_x > win_w - 1) cur_x = (float)(win_w - 1);
@@ -313,15 +357,14 @@ extern "C" void psp_input_poll(void)
         if (pressed & PSP_CTRL_RIGHT) cur_x += 1.f;
         if (pressed & PSP_CTRL_UP) cur_y -= 1.f;
         if (pressed & PSP_CTRL_DOWN) cur_y += 1.f;
-    } else if ((b & dp) && now - dpad_t0 > 250000ULL) {
+    } else if ((live & dp) && now - dpad_t0 > 250000ULL) {
         float s = 60.f * dt;
-        if (b & PSP_CTRL_LEFT) cur_x -= s;
-        if (b & PSP_CTRL_RIGHT) cur_x += s;
-        if (b & PSP_CTRL_UP) cur_y -= s;
-        if (b & PSP_CTRL_DOWN) cur_y += s;
+        if (live & PSP_CTRL_LEFT) cur_x -= s;
+        if (live & PSP_CTRL_RIGHT) cur_x += s;
+        if (live & PSP_CTRL_UP) cur_y -= s;
+        if (live & PSP_CTRL_DOWN) cur_y += s;
     }
     // Select+L: next screen mode. Select alone still sends Tab, on release, unless L was used meanwhile.
-    static bool select_chord;
     if (pressed & PSP_CTRL_SELECT) select_chord = false;
     const bool select_held = (b & PSP_CTRL_SELECT) != 0;
     if (select_held && (pressed & PSP_CTRL_LTRIGGER)) {
@@ -352,7 +395,6 @@ extern "C" void psp_input_poll(void)
         push_key(false, eAGSKeyCodeTab);
     }
     // Select+Square = F5 (save), Select+Triangle = F7 (restore): the usual AGS keys, for games that use them
-    static eAGSKeyCode square_key = eAGSKeyCodeSpace, triangle_key = eAGSKeyCodeReturn;
     if (pressed & PSP_CTRL_SQUARE) {
         square_key = select_held ? eAGSKeyCodeF5 : eAGSKeyCodeSpace;
         if (select_held) select_chord = true;
