@@ -5,7 +5,7 @@
 #   GAME=<folder under ms0:/PSP/GAME> (default AGS); EBOOT is PSP/GAME/$GAME/EBOOT.PBP
 #   Steps: wait:S key:<k>:<ms> kd:<k> ku:<k> shot:<name> mem
 #   PPSSPP keys: z=Cross x=Circle a=Square s=Triangle space=Start v=Select q/w=L/R arrows=d-pad i/j/k/l=stick
-OUT=$1; STEPS=$2; mkdir -p $OUT; D=:106
+OUT=$1; STEPS=$2; mkdir -p $OUT; D=${XVFB_DISPLAY:-:106}
 export HOME=${EMU_HOME:-$HOME/.cache/pspurp-emu-ags} SDL_AUDIODRIVER=dummy
 EB=$HOME/.config/ppsspp/PSP/GAME/${GAME:-AGS}/EBOOT.PBP
 pkill -f "Xvfb $D " 2>/dev/null; sleep 0.3

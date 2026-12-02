@@ -565,6 +565,9 @@ if (PSP)
         platform/psp/psp_input.cpp
         platform/psp/pspurp_remote.c
         platform/psp/pspurp_remote.h
+        platform/psp/pspurp_controls.c
+        platform/psp/pspurp_controls.h
+        platform/psp/pspurp_controls_presets.h
         platform/psp/pspurp_flip.c
         platform/psp/pspurp_flip.h
         platform/psp/psp_prefetch.cpp
