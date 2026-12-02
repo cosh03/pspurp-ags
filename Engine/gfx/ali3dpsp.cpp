@@ -38,6 +38,7 @@ extern "C" {
 #include "platform/psp/lastrun.h"
 }
 #include "platform/psp/psp_system.h"
+#include "platform/psp/pspurp_flip.h"
 
 // Necessary to update textures from 8-bit bitmaps
 extern RGB palette[256];
@@ -56,7 +57,9 @@ using namespace AGS::Common;
 // ---------------------------------------------------------------------------
 static const int SCR_W = 480, SCR_H = 272, FB_STRIDE = 512;
 static const uint32_t FB_SIZE = FB_STRIDE * SCR_H * 2;          // 16-bit frame buffer
-static const uint32_t VRAM_HEAP_START = FB_SIZE * 2;
+// three screen buffers (0x000000-0x0CC000), flips latched at vblank, mailbox (pspurp_flip.c); the heap follows
+static const int FB_COUNT = 3;
+static const uint32_t VRAM_HEAP_START = FB_SIZE * FB_COUNT;
 static const uint32_t VRAM_SIZE = 2u * 1024 * 1024;
 static const uint32_t VRAM_CACHE_MAX_TILE = 256 * 1024;         // textures up to this size get a VRAM copy
 
@@ -137,7 +140,7 @@ struct VramBlock { uint32_t off, size; };
 static std::vector<VramBlock> vram_free_list;
 static std::vector<PSPTextureTile *> vram_cached; // tiles holding a VRAM cache copy (LRU by lastUse)
 static uint32_t vram_frame;
-static int present_vcount = -1; // vblank count when the last frame was handed to the display
+static PspurpFlip ge_flip;
 static uint32_t vram_stat_uploads, vram_stat_evicts;
 
 static void vram_reset()
@@ -492,6 +495,13 @@ void PSPGraphicsDriver::InitGe()
     sceGuSync(0, 0);
     sceDisplayWaitVblankStart();
     sceGuDisplay(GU_TRUE);
+    {
+        void *bufs[FB_COUNT];
+        for (int i = 0; i < FB_COUNT; i++) bufs[i] = vram_ge(i * FB_SIZE);
+        pspurp_flip_init(&ge_flip, FB_COUNT, bufs, FB_STRIDE, PSP_DISPLAY_PIXEL_FORMAT_565); // shows the cleared buffer 0
+        _dispFbp = 0;
+        _drawFbp = (uint32_t)(uintptr_t)pspurp_flip_vram_off(pspurp_flip_next_draw(&ge_flip));
+    }
     _geReady = true;
     Debug::Printf(kDbgMsg_Info, "PSPGE: GE initialized, VRAM heap %u KB", vram_free_total() / 1024);
 }
@@ -1459,13 +1469,13 @@ void PSPGraphicsDriver::Render(IDriverDependantBitmap *target)
 void PSPGraphicsDriver::RenderAndPresent(bool clearDrawListAfterwards)
 {
     RenderImpl(clearDrawListAfterwards);
-    // present: the frame just drawn becomes the displayed one at the next vblank (SETBUF_NEXTFRAME, no tearing).
-    // No blocking vblank wait here: the CPU runs the next game update meanwhile, and RenderImpl waits only if
-    // that vblank has not come yet when it needs the old buffer (a wait here locked frames to 16.7 ms steps).
-    sceDisplaySetFrameBuf(vram_cpu(_drawFbp) - 0x40000000u, FB_STRIDE, PSP_DISPLAY_PIXEL_FORMAT_565,
-        PSP_DISPLAY_SETBUF_NEXTFRAME);
-    present_vcount = sceDisplayGetVcount();
-    std::swap(_drawFbp, _dispFbp);
+    // present: the frame just drawn is latched for the next vblank (SETBUF_NEXTFRAME, no tearing); a newer
+    // frame presented before that vblank replaces it. The next frame draws into the third buffer, which is
+    // neither shown nor latched: no vblank wait anywhere (two buffers made RenderImpl wait for that vblank,
+    // a 45 fps game dropped toward 30).
+    pspurp_flip_present(&ge_flip, vram_ge(_drawFbp));
+    _dispFbp = _drawFbp; // the last presented frame (GetCopyOfScreen)
+    _drawFbp = (uint32_t)(uintptr_t)pspurp_flip_vram_off(pspurp_flip_next_draw(&ge_flip));
 }
 
 // --- screen modes -------------------------------------------------------------------
@@ -1616,15 +1626,9 @@ void PSPGraphicsDriver::DrawOverlay()
 
 void PSPGraphicsDriver::RenderImpl(bool clearDrawListAfterwards)
 {
-    // the buffer we draw into is still on display until the vblank after the last present
+    // _drawFbp is neither on screen nor latched (picked at the last present): no vblank wait here
     const unsigned prof_t0 = psp_prof_now();
     unsigned prof_wait = 0, prof_sync0 = psp_prof_us[PSP_PROF_GESYNC];
-    if (present_vcount >= 0 && (int)sceDisplayGetVcount() == present_vcount)
-    {
-        sceDisplayWaitVblankStart();
-        prof_wait = psp_prof_now() - prof_t0;
-        psp_prof_us[PSP_PROF_VSYNC] += prof_wait;
-    }
     ge_dump = psp_log_enabled() && (_frame == 1500 || _frame == 3000);
     if (ge_dump)
         Debug::Printf(kDbgMsg_Info, "GEDUMP frame %u native %d src %dx%d dst %d,%d %dx%d list %u", _frame,
