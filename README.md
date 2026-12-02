@@ -1,3 +1,10 @@
+> **PSPURP fork: AGS adventure games on PSP.** The `psp` branch of this fork ports the Adventure Game
+> Studio 3.6.3 engine to the PlayStation Portable with a GE renderer, for
+> [PSPURP](https://pspurp.quire-studio.com), the PSP Ultimate Revival Project (PSP homebrew for custom
+> firmware). PSP docs, controls, build steps and credits: **[PSP.md](PSP.md)**. Desktop app:
+> [cosh03/pspurp](https://github.com/cosh03/pspurp). Original project:
+> [adventuregamestudio/ags](https://github.com/adventuregamestudio/ags). Everything below is upstream's README.
+
 <p align=center>
   <img src="https://avatars.githubusercontent.com/u/1833326" width=96></br>
   <a target="_blank" href="https://github.com/adventuregamestudio/ags/actions/workflows/build.yml" title="Build Status"><img src="https://github.com/adventuregamestudio/ags/actions/workflows/build.yml/badge.svg"></a>
