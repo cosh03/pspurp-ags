@@ -1,10 +1,12 @@
 #!/bin/bash
-# Emulator test (moonfall): PSP/play.sh <outdir> "<steps>"   PPSSPP on Xvfb :106, silent.
+# machine-specific settings (PSPDEV, EMU_HOME, ...): untracked local.env in the repo root, see local.env.example
+[ -f "$(dirname "$0")/../local.env" ] && . "$(dirname "$0")/../local.env"
+# Emulator test (build host): PSP/play.sh <outdir> "<steps>"   PPSSPP on Xvfb :106, silent.
 #   GAME=<folder under ms0:/PSP/GAME> (default AGS); EBOOT is PSP/GAME/$GAME/EBOOT.PBP
 #   Steps: wait:S key:<k>:<ms> kd:<k> ku:<k> shot:<name> mem
 #   PPSSPP keys: z=Cross x=Circle a=Square s=Triangle space=Start v=Select q/w=L/R arrows=d-pad i/j/k/l=stick
 OUT=$1; STEPS=$2; mkdir -p $OUT; D=:106
-export HOME=$HOME/psp-easyrpg/emu-home-ags SDL_AUDIODRIVER=dummy
+export HOME=${EMU_HOME:-$HOME/.cache/pspurp-emu-ags} SDL_AUDIODRIVER=dummy
 EB=$HOME/.config/ppsspp/PSP/GAME/${GAME:-AGS}/EBOOT.PBP
 pkill -f "Xvfb $D " 2>/dev/null; sleep 0.3
 Xvfb $D -screen 0 1024x768x24 >/dev/null 2>&1 & XP=$!; sleep 1

@@ -206,3 +206,8 @@ Editor/References/**/*.dll
 /Plugins/agstouch/msvc/.build/
 /Plugins/agstouch/msvc/.temp/
 /Engine/platform/psp/psp_version.h
+
+# PSPURP: machine-specific settings and PSP build leftovers
+/local.env
+/PSP/exception/prx/exception.elf
+/PSP/exception/prx/exception.prx

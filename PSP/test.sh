@@ -1,7 +1,9 @@
 #!/bin/bash
+# machine-specific settings (PSPDEV, EMU_HOME, ...): untracked local.env in the repo root, see local.env.example
+[ -f "$(dirname "$0")/../local.env" ] && . "$(dirname "$0")/../local.env"
 # build + stage + emulator run + logs: PSP/test.sh <outdir> "<steps>" [log tail lines]
 cd "$(dirname "$0")/.."
-G=$HOME/psp-easyrpg/emu-home-ags/.config/ppsspp/PSP/GAME/${GAME:-AGS}
+G=${EMU_HOME:-$HOME/.cache/pspurp-emu-ags}/.config/ppsspp/PSP/GAME/${GAME:-AGS}
 if [ -z "$NOBUILD" ]; then PSP/build.sh 2>&1 | tail -3; [ -f ${BUILD_DIR:-build-psp}/EBOOT.PBP ] || exit 1; fi
 cp ${BUILD_DIR:-build-psp}/EBOOT.PBP $G/EBOOT.PBP
 rm -f $G/agsdebug.log

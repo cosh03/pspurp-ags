@@ -138,4 +138,5 @@ them (the PSPURP app does the data extraction and sprite repack for you).
 ## License
 
 Artistic License 2.0, the same as upstream AGS: see [License.txt](License.txt) and
-[Copyright.txt](Copyright.txt) for third-party components. The PSP changes are under the same licence.
+[Copyright.txt](Copyright.txt) for third-party components. The PSP changes are Copyright (c) 2026 PSPURP
+contributors, under the same licence; upstream copyright notices are unchanged.

@@ -1,7 +1,9 @@
 #!/bin/bash
+# machine-specific settings (PSPDEV, EMU_HOME, ...): untracked local.env in the repo root, see local.env.example
+[ -f "$(dirname "$0")/../local.env" ] && . "$(dirname "$0")/../local.env"
 # Relink the engine unstripped (build-psp/ags-syms.elf) and name the import stubs that check-imports flags.
 cd "$(dirname "$0")/../${BUILD_DIR:-build-psp}/Engine"
-export PSPDEV=${PSPDEV:-$HOME/psp-easyrpg/tc/pspdev}; export PATH=$PSPDEV/bin:$PATH
+export PSPDEV=${PSPDEV:-/usr/local/pspdev}; export PATH=$PSPDEV/bin:$PATH
 L=$(sed 's#-o \.\./ags#-o ../ags-syms.elf#' CMakeFiles/ags.dir/link.txt)
 eval "$L" 2>&1 | grep -v Winline | grep -E "error|undefined" | head
 cp ../ags-syms.elf /tmp/ags-fix.elf && psp-fixup-imports /tmp/ags-fix.elf 2>/dev/null

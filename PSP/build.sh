@@ -1,9 +1,11 @@
 #!/bin/bash
-# Build the PSP EBOOT on moonfall: PSP/build.sh [cmake --build args]
+# machine-specific settings (PSPDEV, EMU_HOME, ...): untracked local.env in the repo root, see local.env.example
+[ -f "$(dirname "$0")/../local.env" ] && . "$(dirname "$0")/../local.env"
+# Build the PSP EBOOT (on the build host): PSP/build.sh [cmake --build args]
 #   BUILD_DIR (default build-psp), JOBS (default 10), VERSION (default: git hash)
 set -e
 cd "$(dirname "$0")/.."
-export PSPDEV=${PSPDEV:-$HOME/psp-easyrpg/tc/pspdev}
+export PSPDEV=${PSPDEV:-/usr/local/pspdev}
 export PATH=$PSPDEV/bin:$PATH
 B=${BUILD_DIR:-build-psp}
 V=${VERSION:-$(git rev-parse --short HEAD 2>/dev/null || echo dev)}
