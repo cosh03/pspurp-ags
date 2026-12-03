@@ -2856,9 +2856,12 @@ static bool psp_gui_partial_redraw(GUIMain &gui, int index, ObjTexture &gbg)
     for (int i = 0; i < gui.GetControlCount(); ++i)
     {
         GUIObject *obj = gui.GetControl(i);
-        if (!obj->HasChanged()) continue;
+        const Rect now = (GUI::IsGUIVisible(obj) && !obj->GetSize().IsNull()) ? psp_ctrl_area(obj) : Rect();
+        // moved, resized or shown/hidden without a visual change of its own (SetPosition only marks the
+        // GUI, not the control): its old place must be redrawn too, or a copy stays there (ghost labels)
+        if (!obj->HasChanged() && now == last[i]) continue;
         add(last[i]);
-        if (GUI::IsGUIVisible(obj) && !obj->GetSize().IsNull()) add(psp_ctrl_area(obj));
+        add(now);
     }
     if (area.IsEmpty())
         return false;
@@ -2878,6 +2881,9 @@ static bool psp_gui_partial_redraw(GUIMain &gui, int index, ObjTexture &gbg)
     if (area.IsEmpty() || (int64_t)area.GetWidth() * area.GetHeight() * 2 > (int64_t)gui.GetWidth() * gui.GetHeight())
         return false; // more than half of the GUI: a full redraw is as cheap
     gbg.Bmp->SetSupportAlphaInColors(game.HasAlphaInDrawingOps());
+    // the full redraw starts from a cleared surface (recycle_bitmap); DrawSelf does not paint a transparent
+    // GUI's background, so without this the old text stayed under the new one (ghost labels)
+    gbg.Bmp->FillRect(area, gbg.Bmp->GetMaskColor());
     gui.DrawWithControlsPartial(gbg.Bmp.get(), area);
     AGS::Engine::PSPGE::psp_update_ddb_rect(gbg.Ddb, gbg.Bmp.get(), area, gui.HasAlphaChannel());
     psp_gui_remember_rects(gui, index);
