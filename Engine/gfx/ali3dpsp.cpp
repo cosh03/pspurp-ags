@@ -238,7 +238,58 @@ static uint32_t vram_free_total()
 
 size_t PSPTextureTile::memSize() const
 {
-    return (size_t)stride * dataH() * bpp_of(psm);
+    return (size_t)stride * dataRows() * bpp_of(psm);
+}
+
+// ---- swizzled RAM textures ---------------------------------------------------------------------------
+// The GE reads textures in main RAM much faster in its swizzled layout (16-byte x 8-row blocks): linear
+// full-screen layers made the GE the bottleneck on hardware (The Cabin's title: 4 x 640x400 layers, ~25 ms of
+// GE time a frame, 23 fps; the LOVE port saw 60-90 -> 10 ms from the same change). CPU code keeps working on
+// linear rows: a band of rows is unswizzled into a scratch buffer, edited there, and swizzled back.
+int psp_ge_swizzle = 1; // [graphics] psp_swizzle in psp.cfg
+static std::vector<uint32_t> swz_scratch;
+
+static inline size_t row_bytes(const PSPTextureTile *t) { return (size_t)t->stride * bpp_of(t->psm); }
+
+// linear rows [r0, r1) (multiples of 8, or r1 = dataRows()) from lin (row r0 first) into the swizzled data
+static void swz_put(PSPTextureTile *t, const uint8_t *lin, int r0, int r1)
+{
+    const size_t rb = row_bytes(t), nblk = rb / 16;
+    for (int by = r0; by < r1; by += 8)
+    {
+        uint32_t *dst = (uint32_t *)(t->data + (size_t)by * rb);
+        const uint8_t *src = lin + (size_t)(by - r0) * rb;
+        for (size_t c = 0; c < nblk; ++c)
+            for (int r = 0; r < 8; ++r, dst += 4)
+            {
+                const uint32_t *q = (const uint32_t *)(src + r * rb + c * 16);
+                dst[0] = q[0]; dst[1] = q[1]; dst[2] = q[2]; dst[3] = q[3];
+            }
+    }
+}
+
+// swizzled rows [r0, r1) (multiples of 8 / dataRows()) to linear rows in lin
+static void swz_get(const PSPTextureTile *t, uint8_t *lin, int r0, int r1)
+{
+    const size_t rb = row_bytes(t), nblk = rb / 16;
+    for (int by = r0; by < r1; by += 8)
+    {
+        const uint32_t *src = (const uint32_t *)(t->data + (size_t)by * rb);
+        uint8_t *dst = lin + (size_t)(by - r0) * rb;
+        for (size_t c = 0; c < nblk; ++c)
+            for (int r = 0; r < 8; ++r, src += 4)
+            {
+                uint32_t *q = (uint32_t *)(dst + r * rb + c * 16);
+                q[0] = src[0]; q[1] = src[1]; q[2] = src[2]; q[3] = src[3];
+            }
+    }
+}
+
+static uint8_t *swz_buffer(const PSPTextureTile *t, int rows)
+{
+    const size_t n = (row_bytes(t) * rows + 3) / 4;
+    if (swz_scratch.size() < n) swz_scratch.resize(n);
+    return (uint8_t *)swz_scratch.data();
 }
 
 // 1 or 2: new (non render target) textures are stored at half size when the whole game is shown at 0.5x or less
@@ -305,11 +356,9 @@ static inline uint32_t avg4_8888(const uint32_t *p)
 // Transparent texels get the colour of an opaque neighbour (alpha stays 0). The GE filters colour and alpha
 // separately (not premultiplied), so with linear filtering a black transparent neighbour darkened the edge of
 // every cut-out: dark lines along walk-behind pillars and sprite outlines in Smooth mode.
-static void bleed_transparent(PSPTextureTile *t, int col0, int col1, int row0, int row1)
+static void bleed_rows(PSPTextureTile *t, int col0, int col1, int row0, int row1)
 {
     const int W = t->dataW(), H = t->dataH();
-    row0 = std::max(0, row0 - 1); row1 = std::min(H, row1 + 1);
-    col0 = std::max(0, col0 - 1); col1 = std::min(W, col1 + 1);
     if (t->psm == GU_PSM_8888)
     {
         for (int y = row0; y < row1; ++y)
@@ -344,6 +393,31 @@ static void bleed_transparent(PSPTextureTile *t, int col0, int col1, int row0, i
             else if (dn && (dn[x] & amask)) c = dn[x];
             r[x] = c & ~amask;
         }
+    }
+}
+
+static void bleed_transparent(PSPTextureTile *t, int col0, int col1, int row0, int row1)
+{
+    const int W = t->dataW(), H = t->dataH();
+    row0 = std::max(0, row0 - 1); row1 = std::min(H, row1 + 1);
+    col0 = std::max(0, col0 - 1); col1 = std::min(W, col1 + 1);
+    if (!t->swz)
+    {
+        bleed_rows(t, col0, col1, row0, row1);
+        return;
+    }
+    // bands of 16 rows, unswizzled with 8 rows above and below (the bleed reads the neighbouring rows)
+    const int R = t->dataRows();
+    uint8_t *const saved = t->data;
+    for (int bs = row0 & ~7; bs < row1; bs += 16)
+    {
+        const int be = std::min(bs + 16, R), ls = std::max(0, bs - 8), le = std::min(R, be + 8);
+        uint8_t *buf = swz_buffer(t, le - ls);
+        swz_get(t, buf, ls, le);
+        t->data = buf - (size_t)ls * row_bytes(t);
+        bleed_rows(t, col0, col1, std::max(row0, bs), std::min(row1, be));
+        t->data = saved;
+        swz_put(t, buf + (size_t)(bs - ls) * row_bytes(t), bs, be);
     }
 }
 
@@ -796,6 +870,7 @@ Texture *PSPGraphicsDriver::CreateTexture(int width, int height, int color_depth
             if (t->psm == GU_PSM_4444 && t->reduce > 2 && color_depth == 16)
                 t->psm = GU_PSM_8888;
             t->stride = (t->dataW() + 7) & ~7;
+            t->swz = psp_ge_swizzle && t->reduce <= 2 && t->dataH() >= 8;
         }
         t->data = tex_alloc(t->memSize());
         if (!t->data)
@@ -806,10 +881,50 @@ Texture *PSPGraphicsDriver::CreateTexture(int width, int height, int color_depth
     return txdata;
 }
 
+static void upload_linear(PSPTextureTile *tile, const Bitmap *bitmap, bool has_alpha, bool opaque, const Rect *area);
+
 void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *bitmap, bool has_alpha, bool opaque,
     const Rect *area)
 {
     struct UploadProf { unsigned t0 = psp_prof_now(); ~UploadProf() { psp_prof_add(PSP_PROF_UPLOAD, t0); } } prof;
+    if (!tile->data) return;
+    if (!tile->swz || bitmap->GetColorDepth() == 8)
+    {
+        upload_linear(tile, bitmap, has_alpha, opaque, area);
+    }
+    else
+    {
+        // swizzled: convert into linear bands of 8 data rows, then swizzle each band into place; a band only
+        // partly covered by the area is unswizzled first (its other texels must survive)
+        const int w = std::min(tile->width, bitmap->GetWidth()), h = std::min(tile->height, bitmap->GetHeight());
+        const Rect all = RectWH(0, 0, w, h);
+        const Rect a = area ? ClampToRect(all, *area) : all;
+        if (a.IsEmpty() || a.Right < a.Left || a.Bottom < a.Top) return;
+        const int r = tile->reduce, R = tile->dataRows();
+        const int dy0 = a.Top / r, dy1 = std::min(R, a.Bottom / r + 1);
+        const bool full_w = a.Left == 0 && a.Right >= w - 1;
+        uint8_t *const saved = tile->data;
+        for (int bs = dy0 & ~7; bs < dy1; bs += 8) // one block row: the band stays in the 16 KB data cache
+        {
+            const int be = std::min(bs + 8, R);
+            uint8_t *buf = swz_buffer(tile, be - bs);
+            if (!(full_w && bs >= dy0 && (be <= dy1 || dy1 * r >= h)))
+                swz_get(tile, buf, bs, be);
+            tile->data = buf - (size_t)bs * row_bytes(tile);
+            const Rect sub(a.Left, std::max(a.Top, bs * r), a.Right, std::min(a.Bottom, be * r - 1));
+            upload_linear(tile, bitmap, has_alpha, opaque, &sub);
+            tile->data = saved;
+            swz_put(tile, buf, bs, be);
+        }
+    }
+    if ((uintptr_t)tile->data < 0x40000000u)
+        sceKernelDcacheWritebackRange(tile->data, tile->memSize());
+    tile->dirty = true;
+    tile->mip1Dirty = true;
+}
+
+static void upload_linear(PSPTextureTile *tile, const Bitmap *bitmap, bool has_alpha, bool opaque, const Rect *area)
+{
     const int w = std::min(tile->width, bitmap->GetWidth());
     const int h = std::min(tile->height, bitmap->GetHeight());
     const int depth = bitmap->GetColorDepth();
@@ -1010,10 +1125,6 @@ void PSPGraphicsDriver::UpdateTextureRegion(PSPTextureTile *tile, const Bitmap *
             tile->bleedY0 = std::min(tile->bleedY0, by0); tile->bleedY1 = std::max(tile->bleedY1, by1);
         }
     }
-    if ((uintptr_t)tile->data < 0x40000000u)
-        sceKernelDcacheWritebackRange(tile->data, tile->memSize());
-    tile->dirty = true;
-    tile->mip1Dirty = true;
 }
 
 // PSP: update only a rectangle of a texture from its bitmap (GUI controls that changed)
@@ -1100,7 +1211,7 @@ bool PSPGraphicsDriver::VramCacheTile(PSPTextureTile *tile)
         const int bpp = bpp_of(tile->psm);
         const int row_px16 = tile->stride * bpp / 2;
         const int w16 = row_px16; // whole rows
-        int rows = tile->dataH();
+        int rows = tile->dataRows();
         // GE transfers are limited to 512 rows/1024 wide per call
         for (int y = 0; y < rows; y += 512)
         {
@@ -1249,10 +1360,26 @@ static bool build_mip1(PSPTextureTile *t)
             return false;
         t->mip1Stride = stride1;
     }
+    // swizzled data: read through linear bands of 16 rows (rows are read in increasing order)
+    int band = -1;
+    uint8_t *buf = nullptr;
+    auto row = [&](int y) -> const uint16_t * {
+        if (!t->swz) return (const uint16_t *)(t->data + (size_t)y * t->stride * 2);
+        if (y / 16 != band)
+        {
+            band = y / 16;
+            buf = swz_buffer(t, 16);
+            swz_get(t, buf, band * 16, std::min(band * 16 + 16, t->dataRows()));
+        }
+        return (const uint16_t *)(buf + (size_t)(y - band * 16) * t->stride * 2);
+    };
+    static std::vector<uint16_t> r0copy;
+    r0copy.resize(W);
     for (int y = 0; y < h1; ++y)
     {
-        const uint16_t *r0 = (const uint16_t *)(t->data + (size_t)std::min(2 * y, H - 1) * t->stride * 2);
-        const uint16_t *r1 = (const uint16_t *)(t->data + (size_t)std::min(2 * y + 1, H - 1) * t->stride * 2);
+        memcpy(r0copy.data(), row(std::min(2 * y, H - 1)), W * 2);
+        const uint16_t *r0 = r0copy.data();
+        const uint16_t *r1 = row(std::min(2 * y + 1, H - 1));
         uint16_t *d = (uint16_t *)(t->mip1 + (size_t)y * stride1 * 2);
         for (int x = 0; x < w1; ++x)
         {
@@ -1381,7 +1508,8 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
 
     if (tile->psm == GU_PSM_T8)
         sceGuClutLoad(32, bmpToDraw->IsOpaque() ? clut_opaque : clut_trans);
-    sceGuTexMode(tile->psm, 0, 0, 0);
+    const bool swz = tile->swz && !use_mip && !is_rt;
+    sceGuTexMode(tile->psm, 0, 0, swz ? 1 : 0);
     if (add)
         sceGuTexFunc(GU_TFX_ADD, GU_TCC_RGBA);
     else
@@ -1409,7 +1537,8 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
             // clamped edge; declared 128 wide, the last ones blend with the next strip's. Without the left
             // margin every strip seam showed as a thin line once quarter-size overlays were magnified (aeaf28c).
             const int lead = (linear && u0 > 0) ? 16 / bpp : 0;
-            const uint8_t *tbp = base + (size_t)v0 * tstride * bpp + (size_t)(u0 - lead) * bpp;
+            // swizzled: a 16-byte column step is one 128-byte block (u0 and lead are whole blocks)
+            const uint8_t *tbp = base + (size_t)v0 * tstride * bpp + (size_t)(u0 - lead) * bpp * (swz ? 8 : 1);
             sceGuTexImage(0, linear ? 128 : 64, tex_h, tstride, tbp);
             const float xa = sx0 + u0 * dxdu, xb = sx0 + (u0 + cols) * dxdu;
             GeVertex *v = (GeVertex *)sceGuGetMemory(2 * sizeof(GeVertex));
