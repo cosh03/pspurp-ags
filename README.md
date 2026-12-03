@@ -1,3 +1,5 @@
+<p align="center"><a href="https://github.com/cosh03/pspurp"><img src="https://raw.githubusercontent.com/cosh03/pspurp/main/assets/brand/pspurp-logo-horizontal-2x.png" width="568" alt="PSPURP – PSP Ultimate Revival Project"></a></p>
+
 > **PSPURP fork: AGS adventure games on PSP.** The `psp` branch of this fork ports the Adventure Game
 > Studio 3.6.3 engine to the PlayStation Portable with a GE renderer, for
 > [PSPURP](https://pspurp.quire-studio.com), the PSP Ultimate Revival Project (PSP homebrew for custom
