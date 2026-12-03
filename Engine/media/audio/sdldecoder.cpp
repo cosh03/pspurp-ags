@@ -115,8 +115,18 @@ bool SDLDecoder::Open(float pos_ms)
 #endif
     if (_rwops)
     {
+#if AGS_PLATFORM_OS_PSP
+        // streamed uncompressed PCM (a 100 MB title-music WAV): decoding is a plain read, so read 32 KB at a time:
+        // half the memory stick requests and twice the queued time (12 buffers = 2.2 s at 44.1 kHz stereo), so a
+        // slow card read during sprite / room loading no longer runs the music dry
+        const bool pcm = _sampleExt.CompareNoCase("wav") == 0 || _sampleExt.CompareNoCase("aiff") == 0 ||
+            _sampleExt.CompareNoCase("aif") == 0 || _sampleExt.CompareNoCase("voc") == 0 || _sampleExt.CompareNoCase("raw") == 0;
+        sample = SoundSampleUniquePtr(Sound_NewSample(_rwops,
+            _sampleExt.GetCStr(), want, pcm ? 2 * SampleDefaultBufferSize : SampleDefaultBufferSize));
+#else
         sample = SoundSampleUniquePtr(Sound_NewSample(_rwops,
             _sampleExt.GetCStr(), want, SampleDefaultBufferSize));
+#endif
     }
     else
     {

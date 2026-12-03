@@ -63,6 +63,8 @@ struct PSPTextureTile : public TextureTile
     uint32_t lastUse = 0;     // frame of last use (VRAM cache LRU)
     bool dirty = true;        // RAM data changed since the VRAM copy was made
     int reduce = 1;           // 2: data kept at half size (2x2 box filter) - games shown at 0.5x or less
+    bool swz = false;         // data in the GE swizzled layout (16-byte x 8-row blocks, rows padded to 8)
+    int dataRows() const { return swz ? ((dataH() + 7) & ~7) : dataH(); }
     int dataW() const { return (width + reduce - 1) / reduce; }
     int dataH() const { return (height + reduce - 1) / reduce; }
     uint8_t *mip1 = nullptr;  // half-size 2x2 box-filtered copy, made on demand for strong downscaling (RAM)
