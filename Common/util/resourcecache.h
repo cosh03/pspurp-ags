@@ -101,6 +101,13 @@ public:
 
     // Enable or disable automatic memory freeing done when any (non-locked)
     // items exceed the cache's limit.
+    // Thrash guard: once the cache is full, new items go in at the old end of the MRU list (they are the first
+    // to leave again unless used a second time), and only every 8th at the recent end. A cyclic working set
+    // larger than the cache (an animation loop of 24 full-screen frames, 19 fitting) then keeps most of the
+    // cache hitting, instead of every access missing under plain LRU. Only for caches whose items stay valid
+    // while in use after eviction (shared textures), never for caches handing out raw pointers.
+    void SetThrashGuard(bool on) { _thrashGuard = on; }
+
     void EnableAutoFreeMem(bool enable)
     {
         _autoFreeMem = enable;
@@ -291,11 +298,15 @@ private:
         if (size == 0u)
             return; // invalid item
         
+        bool at_old_end = false;
         if ((flags & kCacheItem_External) == 0)
         {
             // clear up space before adding
             if (_cacheSize + size > _maxSize)
+            {
+                at_old_end = _thrashGuard && ((++_thrashInserts & 7) != 0);
                 FreeMem(size);
+            }
             _cacheSize += size;
         }
         else
@@ -313,7 +324,7 @@ private:
             if ((flags & kCacheItem_Locked) == 0)
             {
                 // normal item, add to the list
-                mru_it = _mru.insert(_mru.begin(), key);
+                mru_it = _mru.insert(at_old_end ? _sectionLocked : _mru.begin(), key);
             }
             else
             {
@@ -380,6 +391,8 @@ private:
     // Auto free memory mode: if enabled - will free space in case the
     // new item exceeds the cache limit.
     bool    _autoFreeMem = true;
+    bool    _thrashGuard = false;
+    uint32_t _thrashInserts = 0u;
     // Size of tracked data stored in this cache;
     // note that this is an abstract value, which may or not refer to an
     // actual size in bytes, and depends on the implementation.

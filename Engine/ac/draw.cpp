@@ -787,6 +787,10 @@ void init_draw_method()
         if (avail_tx_mem > 0)
             tx_cache_size = std::min<size_t>(SIZE_MAX, std::min<uint64_t>(tx_cache_size, avail_tx_mem * 0.66));
         texturecache.SetMaxCacheSize(tx_cache_size);
+#if AGS_PLATFORM_OS_PSP
+        // textures are shared pointers (an evicted one lives on while drawn): safe for the thrash guard
+        texturecache.SetThrashGuard(true);
+#endif
         Debug::Printf("Texture cache set: %zu KB", tx_cache_size / 1024);
     }
 
