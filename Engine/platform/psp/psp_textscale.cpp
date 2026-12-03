@@ -72,6 +72,16 @@ float factor(int font)
     if (mode_pct == 100) return 1.f;
     const float ky = AGS::Engine::PSPGE::psp_screen_scale_y();
     if (ky <= 0.f || font < 0) return 1.f;
+    static float summary_ky;
+    if (summary_ky != ky)
+    {
+        // every font of the game once per screen scale: data for tuning the auto threshold
+        summary_ky = ky;
+        String line = String::FromFormat("textscale: screen %.3f fonts", ky);
+        for (int i = 0; i < game.numfonts && i < 24; ++i)
+            line.AppendFmt(" %d:%dpx", i, get_font_height(i));
+        lr_line("note", line.GetCStr());
+    }
     const int h = get_font_height(font);
     float f;
     if (mode_pct > 0)
