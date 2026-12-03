@@ -29,6 +29,7 @@
 #include "platform/psp/lastrun.h"
 #include "platform/psp/pspurp_remote.h"
 #include "platform/psp/pspurp_controls.h"
+#include "platform/psp/psp_textscale.h"
 
 using namespace AGS::Common;
 
@@ -271,6 +272,7 @@ extern "C" void psp_input_poll(void)
         release_held(prev_buttons);
         const char *preset = ctl_load();
         lr_printf("note", "controls: reloaded (preset %s)", preset);
+        psp_text::load();   // the HOME menu's text size is signalled the same way (display.cfg)
         ctl_mute = prev_buttons = b;
     }
     ctl_mute &= b;

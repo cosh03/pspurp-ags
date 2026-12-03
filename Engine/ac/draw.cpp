@@ -29,6 +29,8 @@
 #include "ac/draw.h"
 #if AGS_PLATFORM_OS_PSP
 #include "gfx/ali3dpsp.h"
+#include "gui/guilabel.h"
+#include "platform/psp/psp_textscale.h"
 #endif
 #include "platform/psp/psp_bigalloc.h"
 #include "ac/draw_software.h"
@@ -2891,6 +2893,55 @@ static bool psp_gui_partial_redraw(GUIMain &gui, int index, ObjTexture &gbg)
 }
 #endif
 
+#if AGS_PLATFORM_OS_PSP
+// Floating text (text size setting, platform/psp/psp_textscale.h): speech, messages and textual overlays,
+// and hover-label GUIs (not clickable, labels only); drawn enlarged at screen resolution when the font is
+// too small on the PSP screen. Everything else (the game's GUI layouts) is drawn as it is.
+static void psp_overlay_text_scale(const ScreenOverlay &over, IDriverDependantBitmap *ddb)
+{
+    if (!ddb) return;
+    const int id = over.GetID();
+    const bool speech = id == OVER_TEXTSPEECH || over.GetCharacterRef() >= 0;
+    const bool text = speech || id == OVER_TEXTMSG || id == OVER_COMPLETE || !over.GetText().IsEmpty();
+    const float f = text ? psp_text::factor(speech ? play.speech_font : play.normal_font) : 1.f;
+    // speech grows upwards from above the head; other text around its middle
+    AGS::Engine::PSPGE::psp_set_text_scale(ddb, f, 0.5f, speech ? 1.f : 0.5f);
+}
+
+static void psp_gui_text_scale(const GUIMain &gui, IDriverDependantBitmap *ddb)
+{
+    if (!ddb) return;
+    float f = 1.f, ax = 0.5f, ay = 0.5f;
+    if (!gui.IsClickable() && !gui.IsTextWindow() && gui.GetControlCount() > 0 && gui.GetWidth() > 0 && gui.GetHeight() > 0)
+    {
+        const GUILabel *main_label = nullptr;
+        int font_h = -1;
+        bool labels_only = true;
+        for (int i = 0; i < gui.GetControlCount(); ++i)
+        {
+            if (gui.GetControlType(i) != kGUILabel) { labels_only = false; break; }
+            const auto *lbl = static_cast<const GUILabel*>(gui.GetControl(i));
+            if (!lbl->IsVisible() || lbl->GetText().IsEmpty()) continue;
+            const int h = get_font_height(lbl->GetFont());
+            if (h > font_h) { font_h = h; main_label = lbl; }
+        }
+        if (labels_only && main_label)
+        {
+            f = psp_text::factor(main_label->GetFont());
+            // anchor: where the label's text is attached (its alignment), so it grows away from that point
+            const FrameAlignment al = main_label->GetTextAlignment();
+            const float lx = main_label->GetX(), ly = main_label->GetY();
+            const float lw = main_label->GetWidth(), lh = main_label->GetHeight();
+            const float px = (al & kMAlignLeft) ? lx : (al & kMAlignRight) ? lx + lw : lx + lw / 2;
+            const float py = (al & kMAlignBottom) ? ly + lh - font_h / 2.f : (al & kMAlignVCenter) ? ly + lh / 2 : ly + font_h / 2.f;
+            ax = std::min(1.f, std::max(0.f, px / gui.GetWidth()));
+            ay = std::min(1.f, std::max(0.f, py / gui.GetHeight()));
+        }
+    }
+    AGS::Engine::PSPGE::psp_set_text_scale(ddb, f, ax, ay);
+}
+#endif
+
 // Draw GUI and overlays of all kinds, anything outside the room space
 void draw_gui_and_overlays()
 {
@@ -2917,6 +2968,9 @@ void draw_gui_and_overlays()
         if (!over.IsVisible()) continue; // not visible
         if (over.GetTransparency() == 255) continue; // skip fully transparent
         Point pos = get_overlay_position(over);
+#if AGS_PLATFORM_OS_PSP
+        psp_overlay_text_scale(over, overtxs[over.GetID()].Ddb);
+#endif
         add_to_sprite_list(overtxs[over.GetID()].Ddb, pos.X, pos.Y, over.GetZOrder(), overtxs[over.GetID()].DrawIndex);
     }
 
@@ -3026,6 +3080,9 @@ void draw_gui_and_overlays()
                 gui_ddb = gui_render_tex[index];
             }
             gui_ddb->SetAlpha(GfxDef::LegacyTrans255ToAlpha255(gui.GetTransparency()));
+#if AGS_PLATFORM_OS_PSP
+            psp_gui_text_scale(gui, gui_ddb);
+#endif
             add_to_sprite_list(gui_ddb, gui.GetX(), gui.GetY(), gui.GetZOrder(), guibg[index].DrawIndex);
         }
     }

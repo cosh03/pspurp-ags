@@ -43,6 +43,12 @@ void psp_screen_overlay(const char *text);
 extern int psp_tex_reduce_hint;
 // update only a rectangle of a texture from its bitmap
 void psp_update_ddb_rect(IDriverDependantBitmap *ddb, const Common::Bitmap *bitmap, const Rect &area, bool has_alpha);
+// floating text (speech, messages, textual overlays, hover-label GUIs) drawn on the screen after the native
+// surface is scaled to it: factor > 1 enlarges it by that much around (ax, ay) (fractions of the image), at
+// whole screen pixels when the result is close to 1:1 or 2:1; factor <= 1 = drawn normally (see psp_textscale)
+void psp_set_text_scale(IDriverDependantBitmap *ddb, float factor, float ax, float ay);
+// vertical scale of the game picture on the screen (screen pixels per game pixel), 0 before the mode is set
+float psp_screen_scale_y();
 
 using Common::Bitmap;
 using Common::String;
@@ -117,6 +123,8 @@ public:
     std::shared_ptr<PSPTexture> GetSharedTexture() const { return _data; }
     void SetTexture(std::shared_ptr<PSPTexture> data) { _data = data; }
     bool IsRenderTarget() const { return _data && _data->RenderTarget; }
+
+    float TextScale = 0.f, TextAncX = 0.5f, TextAncY = 0.5f; // psp_set_text_scale
 
 private:
     std::shared_ptr<PSPTexture> _data;
@@ -254,6 +262,12 @@ private:
     void PresentNative();
     bool EnsurePrescale(int w, int h);
     void DrawOverlay();
+    // floating text queued by RenderTexture while drawing the native surface, drawn on the screen afterwards
+    void DrawScreenText();
+    bool text_screen_rect(const PSPBitmap *bmp, float &x0, float &y0, float &x1, float &y1, const Rect &bounds) const;
+public:
+    float ScreenScaleY() const { return (_srcRect.GetHeight() > 0) ? (float)_dstRect.GetHeight() / _srcRect.GetHeight() : 0.f; }
+private:
     void RenderToSurface(BackbufferState *state, bool clearDrawListAfterwards);
     void BindSurface(uint32_t fbp, int stride, const Size &surf, bool clear, int psm = 0 /* GU_PSM_5650 */);
     void SetBackbufferState(BackbufferState *state, bool clear);
@@ -293,6 +307,11 @@ private:
     BackbufferState _prescaleBackbuffer;
     BackbufferState _presentBackbuffer;     // screen state used by PresentNative / DrawOverlay
     BackbufferState *_currentBackbuffer = nullptr;
+    bool _drawingToBack = false;   // RenderSpriteBatches: the current batch draws on the backbuffer (no RT)
+    const float *_rectOverride = nullptr; // RenderTexture: screen rect x0,y0,x1,y1 instead of the transform
+    int _forceFilter = 0;          // RenderTexture: 1 nearest, 2 linear
+    struct ScreenTextEntry { PSPBitmap *bmp; float x0, y0, x1, y1; SpriteColorTransform color; };
+    std::vector<ScreenTextEntry> _screenText;
     bool _listOpen = false;
     uint32_t _frame = 0;
 

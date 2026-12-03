@@ -1336,9 +1336,24 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
     float sx1 = vp.Left + (p1.x + 1.f) * 0.5f * vw;
     float sy0 = vp.Top + (1.f - p0.y) * 0.5f * vh;
     float sy1 = vp.Top + (1.f - p1.y) * 0.5f * vh;
+    if (_rectOverride)
+    {
+        sx0 = _rectOverride[0]; sy0 = _rectOverride[1]; sx1 = _rectOverride[2]; sy1 = _rectOverride[3];
+    }
+    else if (bmpToDraw->TextScale > 1.f && !txdata->RenderTarget && _drawingToBack)
+    {
+        if (_nativeSurface && _currentBackbuffer == &_nativeBackbuffer)
+        {
+            // floating text: drawn after the native surface is on the screen, at screen resolution
+            _screenText.push_back({ bmpToDraw, sx0, sy0, sx1, sy1, color });
+            return;
+        }
+        // no native surface: already drawing on the screen, enlarge in place
+        _forceFilter = text_screen_rect(bmpToDraw, sx0, sy0, sx1, sy1, _dstRect) ? 1 : 2;
+    }
     // games shown shrunk (half-size textures): place sprites on whole screen pixels, like the background, so
     // filtering does not resample them a second time at a sub-pixel offset (objects looked blurrier)
-    if (tex_reduce > 1 && !txdata->RenderTarget)
+    if (tex_reduce > 1 && !txdata->RenderTarget && !_forceFilter)
     {
         const float w = sx1 - sx0, h = sy1 - sy0;
         sx0 = std::floor(sx0 + 0.5f); sy0 = std::floor(sy0 + 0.5f);
@@ -1356,7 +1371,7 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
     // drawn filtered: transparent texels uploaded since the last time get their neighbours' colour first
     if (tile->bleedX1 > tile->bleedX0 && !is_rt && tile->data &&
         ((_smoothScaling && bmpToDraw->GetUseResampler() && bmpToDraw->GetSizeToRender() != bmpToDraw->GetSize()) ||
-         (smooth && (scale_x < 0.95f || scale_y < 0.95f)) || tile->reduce > 2))
+         (smooth && (scale_x < 0.95f || scale_y < 0.95f)) || tile->reduce > 2 || _forceFilter == 2))
     {
         bleed_transparent(tile, tile->bleedX0, tile->bleedX1, tile->bleedY0, tile->bleedY1);
         tile->bleedX0 = tile->bleedX1 = 0;
@@ -1386,9 +1401,11 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
         sceGuTexFunc(GU_TFX_ADD, GU_TCC_RGBA);
     else
         sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
-    const bool linear = (_smoothScaling && bmpToDraw->GetUseResampler() &&
+    bool linear = (_smoothScaling && bmpToDraw->GetUseResampler() &&
         bmpToDraw->GetSizeToRender() != bmpToDraw->GetSize()) || (_currentBackbuffer && _currentBackbuffer->Linear && is_rt) ||
         use_mip || (smooth && (scale_x < 0.95f || scale_y < 0.95f)) || tile->reduce > 2; // quarter-size overlays: always smooth
+    if (_forceFilter)
+        linear = _forceFilter == 2;
     if (linear)
         sceGuTexFilter(GU_LINEAR, GU_LINEAR);
 
@@ -1429,6 +1446,69 @@ void PSPGraphicsDriver::RenderTexture(PSPBitmap *bmpToDraw, int draw_x, int draw
         sceGuTexFilter(GU_NEAREST, GU_NEAREST);
     else if (!linear && _currentBackbuffer && _currentBackbuffer->Linear)
         sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+    if (!_rectOverride)
+        _forceFilter = 0;
+}
+
+// ---- floating text at screen resolution (see psp_set_text_scale) ----
+
+void psp_set_text_scale(IDriverDependantBitmap *ddb, float factor, float ax, float ay)
+{
+    if (!ddb) return;
+    auto *b = static_cast<PSPBitmap*>(ddb);
+    b->TextScale = factor > 1.f ? factor : 0.f;
+    b->TextAncX = ax; b->TextAncY = ay;
+}
+
+float psp_screen_scale_y()
+{
+    auto *drv = psp_driver_instance;
+    return drv ? drv->ScreenScaleY() : 0.f;
+}
+
+// The screen rect (x0..y1, screen pixels, the image's normal place) becomes the enlarged one: the image at
+// TextScale x the game's vertical screen scale, same factor across (no stretch-mode distortion), around its
+// anchor, kept inside 'bounds'. Returns true when that lands on whole screen pixels (1:1, 2:1: nearest = crisp).
+bool PSPGraphicsDriver::text_screen_rect(const PSPBitmap *bmp, float &x0, float &y0, float &x1, float &y1,
+    const Rect &bounds) const
+{
+    const float ky = ScreenScaleY();
+    float t = bmp->TextScale * (ky > 0.f ? ky : 1.f);
+    const float tr = std::round(t);
+    const bool whole = tr >= 1.f && std::fabs(t - tr) < 0.1f;
+    if (whole) t = tr;
+    const float nw = bmp->GetWidthToRender() * t, nh = bmp->GetHeightToRender() * t;
+    const float ax = x0 + bmp->TextAncX * (x1 - x0), ay = y0 + bmp->TextAncY * (y1 - y0);
+    float nx = ax - bmp->TextAncX * nw, ny = ay - bmp->TextAncY * nh;
+    if (whole) { nx = std::floor(nx + 0.5f); ny = std::floor(ny + 0.5f); }
+    const float L = (float)bounds.Left, T = (float)bounds.Top, R = (float)bounds.Right + 1, B = (float)bounds.Bottom + 1;
+    if (nw <= R - L) nx = std::min(std::max(nx, L), R - nw);
+    if (nh <= B - T) ny = std::min(std::max(ny, T), B - nh);
+    x0 = nx; y0 = ny; x1 = nx + nw; y1 = ny + nh;
+    return whole;
+}
+
+void PSPGraphicsDriver::DrawScreenText()
+{
+    if (_screenText.empty())
+        return;
+    const float kx = (float)_dstRect.GetWidth() / _srcRect.GetWidth(), ky = (float)_dstRect.GetHeight() / _srcRect.GetHeight();
+    _presentBackbuffer = _screenBackbuffer;
+    _presentBackbuffer.Viewport = RectWH(0, 0, SCR_W, SCR_H);
+    _presentBackbuffer.Linear = false;
+    SetBackbufferState(&_presentBackbuffer, false);
+    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    for (const auto &e : _screenText)
+    {
+        // native surface pixels -> screen pixels (where the scaled blit put them), then enlarged
+        float r[4] = { _dstRect.Left + e.x0 * kx, _dstRect.Top + e.y0 * ky, _dstRect.Left + e.x1 * kx, _dstRect.Top + e.y1 * ky };
+        _forceFilter = text_screen_rect(e.bmp, r[0], r[1], r[2], r[3], _dstRect) ? 1 : 2;
+        _rectOverride = r;
+        RenderTexture(e.bmp, 0, 0, _presentBackbuffer.Projection, glmex::identity(), e.color, Size(SCR_W, SCR_H));
+        _rectOverride = nullptr;
+    }
+    _forceFilter = 0;
+    _screenText.clear();
 }
 
 void PSPGraphicsDriver::Render()
@@ -1634,12 +1714,14 @@ void PSPGraphicsDriver::RenderImpl(bool clearDrawListAfterwards)
         Debug::Printf(kDbgMsg_Info, "GEDUMP frame %u native %d src %dx%d dst %d,%d %dx%d list %u", _frame,
             (int)(_doRenderToTexture && _nativeSurface), _srcRect.GetWidth(), _srcRect.GetHeight(),
             _dstRect.Left, _dstRect.Top, _dstRect.GetWidth(), _dstRect.GetHeight(), (unsigned)_spriteList.size());
+    _screenText.clear();
     BeginList();
     UpdateClut();
     const bool to_native = _doRenderToTexture && _nativeSurface;
     RenderToSurface(to_native ? &_nativeBackbuffer : &_screenBackbuffer, clearDrawListAfterwards);
     if (to_native)
         PresentNative(); // draw the native surface on the screen
+    DrawScreenText();
     DrawOverlay();
     EndList();
     ge_dump = false;
@@ -1721,6 +1803,7 @@ void PSPGraphicsDriver::RenderSpriteBatches()
             SetScissor(batch.Viewport, (cur_rt != back_buffer), surface_sz);
             _stageMatrixes.World = batch.Matrix;
             _rendSpriteBatch = batch.ID;
+            _drawingToBack = (cur_rt == back_buffer);
             cur_spr = RenderSpriteBatch(batch, cur_spr, use_projection, rend_sz);
         }
         const uint32_t was_bat = cur_bat;

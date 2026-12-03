@@ -16,6 +16,11 @@
 
 #include <stdio.h>
 #include "ac/display.h"
+#include <algorithm>
+#include "platform/platform.h"
+#if AGS_PLATFORM_OS_PSP
+#include "platform/psp/psp_textscale.h"
+#endif
 #include "ac/common.h"
 #include "font/agsfontrenderer.h"
 #include "font/fonts.h"
@@ -187,6 +192,15 @@ std::unique_ptr<Bitmap> create_textual_image(const char *text, const DisplayText
     const bool use_font_surface_height =
         (loaded_game_file_version >= kGameVersion_360) && (loaded_game_file_version < kGameVersion_362);
 
+#if AGS_PLATFORM_OS_PSP
+    // floating text drawn enlarged (psp_textscale.h): wrapped at a width that keeps the box as wide on the
+    // screen as the game made it, so the enlarged lines still fit (instead of running off both edges)
+    {
+        const float f = psp_text::factor(usingfont);
+        if (f > 1.f)
+            wii = std::max(2 * padding + get_text_width("WWWWWW", usingfont), (int)(wii / f));
+    }
+#endif
     break_up_text_into_lines(text, Lines, wii - 2 * padding, usingfont);
     DisplayVars disp(
         get_font_linespacing(usingfont),

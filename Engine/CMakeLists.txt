@@ -572,6 +572,8 @@ if (PSP)
         platform/psp/pspurp_flip.h
         platform/psp/psp_prefetch.cpp
         platform/psp/psp_prefetch.h
+        platform/psp/psp_textscale.cpp
+        platform/psp/psp_textscale.h
         ac/psp_targets.cpp
         gfx/ali3dpsp.cpp
         gfx/ali3dpsp.h
