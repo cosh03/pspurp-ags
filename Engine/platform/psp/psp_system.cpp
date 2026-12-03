@@ -765,9 +765,9 @@ void psp_frame_tick(void)
         const unsigned largest = psp_heap_largest_kb();
         unsigned big_used, big_size, big_largest, big_fb;
         psp_bigalloc_stats(&big_used, &big_size, &big_largest, &big_fb);
-        char pf[120];
+        char pf[200];
         psp_prefetch_stats(pf, sizeof pf);
-        char b[900];
+        char b[1100];
 #define MS(x) per_frame_tenths_ms(x, n) / 10, per_frame_tenths_ms(x, n) % 10
         snprintf(b, sizeof b,
             "fps=%u.%u worst_ms=%u %s room=%d ms_sndopen=%u.%u ms_roomload=%u.%u ms_script=%u.%u ms_state=%u.%u ms_audiosync=%u.%u ms_update_other=%u.%u ms_scene=%u.%u ms_upload=%u.%u ms_ge=%u.%u ms_gesync=%u.%u "

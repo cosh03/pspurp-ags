@@ -680,6 +680,7 @@ HError engine_init_sprites()
                 spriteset.DisposeAllFreeCached();
             texturecache_clear();
             soundcache_clear();
+            psp_prefetch_forget(-1); // kept compressed sprite data
         });
         psp_prof_set_sprcache_info([](unsigned *used_kb, unsigned *max_kb) {
             *used_kb = (unsigned)(spriteset.GetCacheSize() / 1024);

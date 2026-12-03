@@ -325,6 +325,51 @@ bool SpriteFile::DoesSpriteExist(sprkey_t index)
         && (_spriteData[index].HasImage);
 }
 
+#if AGS_PLATFORM_OS_PSP
+// Decoding on the prefetch thread (psp_prefetch.cpp). LZW decoding uses global buffers (util/lzw.cpp), so LZW
+// sprites are left to the main thread; RLE / deflate / raw are self-contained.
+static SpriteFileVersion psp_dec_version;
+static SpriteCompression psp_dec_compress;
+static void *psp_bg_decode(const unsigned char *data, unsigned len, unsigned *bytes)
+{
+    SpriteDatHeader hdr;
+    {
+        Stream hs(std::make_unique<MemoryStream>(static_cast<const uint8_t *>(data), (size_t)len));
+        ReadSpriteHeader(hdr, &hs, psp_dec_version, psp_dec_compress);
+    }
+    if (hdr.BPP <= 0 || hdr.Width <= 0 || hdr.Height <= 0 || hdr.Compress == kSprCompress_LZW)
+        return nullptr;
+    try // not the main thread: no low-memory retry there, an exception must not leave this thread
+    {
+        HError err;
+        PixelBuffer image;
+        {
+            Stream ms(std::make_unique<MemoryStream>(static_cast<const uint8_t *>(data), (size_t)len));
+            image = ReadSprite(&ms, psp_dec_version, psp_dec_compress, err);
+        }
+        if (!err || !image)
+            return nullptr;
+        *bytes = (unsigned)image.GetDataSize();
+        return new PixelBuffer(std::move(image));
+    }
+    catch (...)
+    {
+        return nullptr;
+    }
+}
+static void psp_bg_free(void *obj) { delete static_cast<PixelBuffer *>(obj); }
+static void psp_bg_decoder_setup(SpriteFileVersion version, SpriteCompression compress)
+{
+    static bool set;
+    if (set && version == psp_dec_version && compress == psp_dec_compress) return;
+    psp_prefetch_set_decoder(nullptr, nullptr); // (re)configure while no decode can start
+    psp_dec_version = version;
+    psp_dec_compress = compress;
+    psp_prefetch_set_decoder(psp_bg_decode, psp_bg_free);
+    set = true;
+}
+#endif
+
 HError SpriteFile::LoadSprite(sprkey_t index, PixelBuffer &sprite)
 {
     sprite = {};
@@ -336,24 +381,34 @@ HError SpriteFile::LoadSprite(sprkey_t index, PixelBuffer &sprite)
         return HError::None(); // sprite is not in file
 
 #if AGS_PLATFORM_OS_PSP
-    // data read ahead by the prefetch thread: decode it from memory
+    // data read ahead by the prefetch thread: decoded ahead too, or decode it from memory
     {
+        psp_bg_decoder_setup(_version, _compress);
         unsigned char *pbuf = nullptr;
         unsigned plen = 0;
-        if (psp_prefetch_take(index, &pbuf, &plen))
+        void *decoded = nullptr;
+        if (psp_prefetch_take(index, &pbuf, &plen, &decoded))
         {
+            if (decoded)
+            {
+                PixelBuffer *pb = static_cast<PixelBuffer *>(decoded);
+                sprite = std::move(*pb);
+                delete pb;
+                return HError::None();
+            }
             HError err;
             PixelBuffer image;
             {
                 Stream ms(std::make_unique<MemoryStream>(static_cast<const uint8_t *>(pbuf), (size_t)plen));
                 image = ReadSprite(&ms, _version, _compress, err);
             }
-            free(pbuf);
+            // pbuf stays with the prefetcher (cache of compressed data)
             if (err && image)
             {
                 sprite = std::move(image);
                 return HError::None();
             }
+            psp_prefetch_forget(index);
             // fall through: read it from the file
         }
     }

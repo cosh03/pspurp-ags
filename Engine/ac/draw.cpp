@@ -1402,6 +1402,12 @@ extern "C" unsigned psp_pcm_cache_kb(void);
 // The sprite cache's limit follows what the room and GUIs leave of the big-block region (psp_bigalloc.c):
 // a 1280x720 room with 4 background frames and its masks takes ~11 MB there, and a cache sized for an empty
 // region filled it, so a full-screen sprite load found no 1.8 MB block. Called between frames.
+// the sprite's texture is cached: drawing it needs no sprite load (prefetch requests skip it)
+bool psp_texture_cached(int sprite_id)
+{
+    return sprite_id >= 0 && texturecache.Exists((uint32_t)sprite_id);
+}
+
 extern unsigned psp_sprite_cache_base_kb; // engine.cpp: the size chosen at startup
 void psp_adjust_sprite_cache()
 {

@@ -179,6 +179,7 @@ int psp_collect_targets(int *xy, int max)
 #include "platform/psp/psp_prefetch.h"
 extern SpriteCache spriteset;
 extern std::vector<ViewStruct> views;
+bool psp_texture_cached(int sprite_id); // ac/draw.cpp
 
 static void request_frames(int view, int loop, int frame, int ahead)
 {
@@ -191,7 +192,8 @@ static void request_frames(int view, int loop, int frame, int ahead)
     {
         const int f = (frame + k) % (int)l.frames.size();
         const int pic = l.frames[f].pic;
-        if (pic <= 0 || spriteset.IsSpriteLoaded(pic) || !spriteset.IsAssetSprite(pic))
+        // already in memory as a sprite or as a texture: no load will come, a request would only hold memory
+        if (pic <= 0 || spriteset.IsSpriteLoaded(pic) || psp_texture_cached(pic) || !spriteset.IsAssetSprite(pic))
             continue;
         soff_t off;
         size_t len;
