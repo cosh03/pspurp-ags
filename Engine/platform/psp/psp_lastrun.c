@@ -26,13 +26,29 @@ static char lr_buf[2600];
 static char lr_keep[8192];
 static int lr_keep_len, lr_stat_lines, lr_rotations;
 static void lr_rotate(void);
+/* One writer at a time: the PSP's FAT driver is not safe for two handles on one file. HW test 2026-12-04
+ * (fattest): 3 threads doing open(APPEND)/write/close on one file lost 23% of the lines and leaked clusters even
+ * with clean closes; with a rename/truncate in between (= lr_rotate) it leaked 200+ clusters per run, left ghost
+ * directory entries, cross-linked the directory and freed a cluster of another file. The main thread, the audio
+ * and prefetch threads, the HOME callback / watchdog, the out-of-memory path and the crash handler all log here,
+ * so every record is formatted, buffered, flushed and rotated under this semaphore (a line that can't get it
+ * within 1 s is dropped, never written unlocked). A write allocates its whole extent up front, so each file is
+ * also capped (LR_MAX; stats rotation keeps the normal case far below it). */
+#define LR_MAX (256 * 1024)
+static SceUID lr_sema = -1;
+static int lr_lock(void) {
+	if (lr_sema < 0) return 1;
+	SceUInt to = 1000000;
+	return sceKernelWaitSema(lr_sema, 1, &to) >= 0;
+}
+static void lr_unlock(void) { if (lr_sema >= 0) sceKernelSignalSema(lr_sema, 1); }
 
 unsigned lr_tenths(void) {
 	if (!lr_on) return 0;
 	return (unsigned)((sceKernelGetSystemTimeWide() - lr_t0) / 100000ULL);
 }
 
-static void lr_append_file(const char *s, int n) {
+static void lr_append_file(const char *s, int n) {   /* caller holds the lock */
 	SceUID fd = sceIoOpen(lr_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
 	if (fd >= 0) {
 		sceIoLseek32(fd, 0, PSP_SEEK_END);
@@ -47,34 +63,47 @@ static int lr_sync = 1;
 static char lr_pend[8192];
 static int lr_pend_len;
 static unsigned long long lr_last_flush;
-void lr_flush(void) {
+static void lr_flush_locked(void) {
 	if (lr_pend_len > 0) {
 		lr_append_file(lr_pend, lr_pend_len);
 		lr_pend_len = 0;
 	}
 	lr_last_flush = sceKernelGetSystemTimeWide();
 }
+static void lr_flush_due_locked(void) {
+	if (lr_pend_len > 0 && sceKernelGetSystemTimeWide() - lr_last_flush >= 500000ULL) lr_flush_locked();
+}
+void lr_flush(void) {
+	if (!lr_lock()) return;
+	lr_flush_locked();
+	lr_unlock();
+}
 void lr_flush_due(void) {
-	if (lr_pend_len > 0 && sceKernelGetSystemTimeWide() - lr_last_flush >= 500000ULL) lr_flush();
+	if (lr_pend_len <= 0 || sceKernelGetSystemTimeWide() - lr_last_flush < 500000ULL) return;
+	if (!lr_lock()) return;
+	lr_flush_due_locked();
+	lr_unlock();
 }
 void lr_set_sync(int on) {
+	if (!lr_lock()) return;
 	lr_sync = on;
-	if (on) lr_flush();
+	if (on) lr_flush_locked();
+	lr_unlock();
 }
 
-static void lr_write(const char *s, int n) {
-	if (!lr_on || n <= 0) return;
+static void lr_write(const char *s, int n) {   /* caller holds the lock */
+	if (!lr_on || n <= 0 || lr_size + n > LR_MAX) return;
 	if (lr_sync) lr_append_file(s, n);
 	else {
-		if (lr_pend_len + n > (int)sizeof lr_pend) lr_flush();
+		if (lr_pend_len + n > (int)sizeof lr_pend) lr_flush_locked();
 		if (n > (int)sizeof lr_pend) lr_append_file(s, n);
 		else { memcpy(lr_pend + lr_pend_len, s, n); lr_pend_len += n; }
-		lr_flush_due();
+		lr_flush_due_locked();
 	}
 	lr_size += n;
 }
 
-void lr_line(const char *key, const char *value) {
+static void lr_line_locked(const char *key, const char *value) {
 	if (!lr_on) return;
 	if (!strcmp(key, "error")) lr_err = 1;
 	int n = snprintf(lr_buf, sizeof lr_buf, "%s=", key);
@@ -96,8 +125,14 @@ void lr_line(const char *key, const char *value) {
 	else if (lr_keep_len + n <= (int)sizeof lr_keep) { memcpy(lr_keep + lr_keep_len, lr_buf, n); lr_keep_len += n; }
 }
 
-static void lr_rotate(void) {
-	lr_flush();
+void lr_line(const char *key, const char *value) {
+	if (!lr_on || !lr_lock()) return;
+	lr_line_locked(key, value);
+	lr_unlock();
+}
+
+static void lr_rotate(void) {   /* caller holds the lock */
+	lr_flush_locked();
 	/* new file first (lastrun.new), then lastrun.log -> lastrun.1.log, then lastrun.new -> lastrun.log */
 	char p_new[310], p_old[310];
 	snprintf(p_new, sizeof p_new, "%.290s.new", lr_path);
@@ -122,11 +157,13 @@ static void lr_rotate(void) {
 
 void lr_printf(const char *key, const char *fmt, ...) {
 	static char tmp[1024];
+	if (!lr_on || !lr_lock()) return;
 	va_list ap;
 	va_start(ap, fmt);
 	vsnprintf(tmp, sizeof tmp, fmt, ap);
 	va_end(ap);
-	lr_line(key, tmp);
+	lr_line_locked(key, tmp);
+	lr_unlock();
 }
 
 void lr_start(const char *path, const char *player, const char *version, const char *game, const char *game_dir,
@@ -142,6 +179,7 @@ void lr_start(const char *path, const char *player, const char *version, const c
 	SceUID fd = sceIoOpen(lr_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
 	if (fd < 0) return;
 	sceIoClose(fd);
+	if (lr_sema < 0) lr_sema = sceKernelCreateSema("lastrun", 0, 1, 1, NULL);
 	lr_on = 1; lr_size = 0; lr_done = 0;
 	lr_keep_len = 0; lr_stat_lines = 0; lr_rotations = 0;
 	{
@@ -194,9 +232,8 @@ void lr_home_exit_game(void) {
 		char b[64];
 		unsigned t = lr_tenths();
 		int n = snprintf(b, sizeof b, "exit=home t=%u.%u\nleave=xmb\n", t / 10, t % 10);
-		lr_write(b, n);
-	}
-	lr_flush();
+		if (lr_lock()) { lr_write(b, n); lr_flush_locked(); lr_unlock(); }
+	} else lr_flush();
 	sceKernelExitGame();
 	for (;;) sceKernelSleepThread();
 }

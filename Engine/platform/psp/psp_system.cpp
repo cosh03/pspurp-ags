@@ -74,20 +74,34 @@ int psp_log_enabled(void) { return log_on; }
 
 void psp_thread_init(void) { pspSdkDisableFPUExceptions(); }
 
+// agsdebug.log (opt-in): one writer at a time and capped, like lastrun.log (psp_lastrun.c: two threads appending to
+// one file corrupt the FAT on hardware). The out-of-memory path and AGS debug output can run on any thread; a line
+// that can't get the semaphore within 1 s is dropped, never written unlocked.
+#define PSP_LOG_MAX (1024 * 1024)
+static SceUID log_sema = -1;
+static unsigned log_size;
 void psp_log(const char *text)
 {
-    if (!log_on || !text) return;
-    SceUID fd = sceIoOpen(log_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
-    if (fd < 0) return;
-    sceIoLseek32(fd, 0, PSP_SEEK_END);
+    if (!log_on || !text || log_sema < 0) return;
+    SceUInt to = 1000000;
+    if (sceKernelWaitSema(log_sema, 1, &to) < 0) return;
     char t[24];
     unsigned ts = lr_tenths();
     int n = snprintf(t, sizeof t, "[%u.%u] ", ts / 10, ts % 10);
-    sceIoWrite(fd, t, n);
-    sceIoWrite(fd, text, strlen(text));
     size_t l = strlen(text);
-    if (l == 0 || text[l - 1] != '\n') sceIoWrite(fd, "\n", 1);
-    sceIoClose(fd);
+    const int nl = l == 0 || text[l - 1] != '\n';
+    if (log_size + n + l + nl <= PSP_LOG_MAX) {
+        SceUID fd = sceIoOpen(log_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+        if (fd >= 0) {
+            sceIoLseek32(fd, 0, PSP_SEEK_END);
+            sceIoWrite(fd, t, n);
+            sceIoWrite(fd, text, l);
+            if (nl) sceIoWrite(fd, "\n", 1);
+            sceIoClose(fd);
+            log_size += n + l + nl;
+        }
+    }
+    sceKernelSignalSema(log_sema, 1);
 }
 
 static unsigned reserved_kb; // test builds (psp_reserve_kb), not counted as used
@@ -609,7 +623,7 @@ void psp_system_init(int *argc, char ***argv)
     if (sceIoGetstat(lp, &st) >= 0) {
         snprintf(log_path, sizeof log_path, "%s/agsdebug.log", game_dir);
         SceUID fd = sceIoOpen(log_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
-        if (fd >= 0) { sceIoClose(fd); log_on = 1; }
+        if (fd >= 0) { sceIoClose(fd); log_sema = sceKernelCreateSema("agsdebug", 0, 1, 1, NULL); log_on = 1; }
     }
 
     // cheapest resampler for clips whose rate differs from the 44.1 kHz mix
