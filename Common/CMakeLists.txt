@@ -149,6 +149,8 @@ target_sources(common
     util/file.h
     util/filestream.cpp
     util/filestream.h
+    util/psp_cardwrite.cpp
+    util/psp_cardwrite.h
     util/geometry.cpp
     util/geometry.h
     util/indexedobjectpool.h

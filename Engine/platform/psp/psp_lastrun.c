@@ -36,12 +36,100 @@ static void lr_rotate(void);
  * also capped (LR_MAX; stats rotation keeps the normal case far below it). */
 #define LR_MAX (256 * 1024)
 static SceUID lr_sema = -1;
+static volatile int lr_susp;
 static int lr_lock(void) {
+	if (lr_susp) return 0;   /* asleep: lr_suspend holds the lock */
 	if (lr_sema < 0) return 1;
 	SceUInt to = 1000000;
 	return sceKernelWaitSema(lr_sema, 1, &to) >= 0;
 }
 static void lr_unlock(void) { if (lr_sema >= 0) sceKernelSignalSema(lr_sema, 1); }
+/* agsdebug.log's semaphore (psp_system.cpp): taken by lr_suspend and lr_card_begin like lastrun's */
+static SceUID lr_io_sema = -1;
+void lr_set_io_sema(int sema) { lr_io_sema = (SceUID)sema; }
+/* ---- card-write safety (HW 2026-12-04; same rules as renpy-study proto/psp/lastrun.c and the other players) ----
+ * (b) Sleep: a card write that runs across a suspend + wake left the card's whole free space as one lost cluster
+ *     chain. lr_suspend(1) from the power callback takes the card locks (waits up to 3 s for a write in flight),
+ *     syncs the device and KEEPS the locks while the PSP sleeps, so no log line, save or config write can start;
+ *     lr_suspend(0) on PSP_POWER_CB_RESUME_COMPLETE gives them back after a 500 ms settle.
+ * (c) Memory floor: with ~1 MB of user memory free (sceKernelTotalFreeMemSize) the card driver misbehaves. Below
+ *     LR_MEM_FLOOR_KB nothing is written to the card: log lines stay in the RAM buffer (lr_pend, else stdout only),
+ *     no flush, no rotation; saves / config writes are refused by lr_card_begin and the caller keeps them pending
+ *     and retries. Each transition is printed once to stdout; the low spell is logged to the card after recovery.
+ *     Free memory is read at most every 250 ms (cached flag). */
+static void lr_tty(const char *a, const char *b, const char *c) {   /* stdout (PSPLink tty), never the card */
+	char t[200]; int n = snprintf(t, sizeof t, "[lastrun] %s%s%s\n", a, b ? b : "", c ? c : "");
+	if (n > 0) sceIoWrite(1, t, n < (int)sizeof t ? n : (int)sizeof t - 1);
+}
+void lr_tty_line(const char *a, const char *b) { lr_tty(a, b, NULL); }
+static volatile int lr_susp_locked;
+static char lr_dev[16] = "ms0:";
+static int (*lr_gate)(void);
+void lr_set_gate(int (*ok)(void)) { lr_gate = ok; }
+static volatile int lr_low;
+static volatile unsigned lr_low_n, lr_low_logged, lr_low_kb, lr_low_min_kb, lr_low_ms, lr_low_lines;
+static volatile unsigned long long lr_mem_t, lr_low_t0;
+int lr_mem_low(void) {
+	unsigned long long t = sceKernelGetSystemTimeWide();
+	if (lr_mem_t && t - lr_mem_t < 250000ULL) return lr_low;
+	lr_mem_t = t;
+	unsigned kb = (unsigned)sceKernelTotalFreeMemSize() / 1024;
+	char m[32];
+	if (kb < LR_MEM_FLOOR_KB) {
+		if (!lr_low) {
+			lr_low_kb = lr_low_min_kb = kb; lr_low_t0 = t; lr_low_lines = 0; lr_low_n++;
+			snprintf(m, sizeof m, "%u", kb);
+			lr_tty("mem low free_kb=", m, " (card writes stopped)");
+		} else if (kb < lr_low_min_kb) lr_low_min_kb = kb;
+		lr_low = 1;
+	} else if (lr_low) {
+		lr_low_ms = (unsigned)((t - lr_low_t0) / 1000ULL);
+		lr_low = 0;
+		snprintf(m, sizeof m, "%u", kb);
+		lr_tty("mem ok free_kb=", m, " (card writes allowed)");
+	}
+	return lr_low;
+}
+int lr_suspended(void) { return lr_susp; }
+int lr_card_ok(void) { return !lr_susp && !lr_mem_low() && (!lr_gate || lr_gate()); }
+/* the card note for a finished low-memory spell (written by the next line that reaches the card) */
+static int lr_low_note(char *out, int cap) {
+	if (lr_low || lr_low_n == lr_low_logged) return 0;
+	lr_low_logged = lr_low_n;
+	return snprintf(out, cap, "mem low free_kb=%u min_kb=%u for %u ms: %u log line(s) kept in RAM or not written, card writes deferred",
+	                lr_low_kb, lr_low_min_kb, lr_low_ms, lr_low_lines);
+}
+static int lr_take(SceUID s, unsigned us) { SceUInt to = us; return s < 0 || sceKernelWaitSema(s, 1, &to) >= 0; }
+static void lr_give(SceUID s) { if (s >= 0) sceKernelSignalSema(s, 1); }
+void lr_suspend(int on) {
+	if (on) {
+		if (lr_susp) return;
+		lr_susp = 1;
+		int a = lr_take(lr_io_sema, 3000000), b = lr_take(lr_sema, 3000000);
+		lr_susp_locked = (a ? 1 : 0) | (b ? 2 : 0);
+		if (a && b) sceIoSync(lr_dev, 0);
+		lr_tty(a && b ? "suspend: card writes stopped" : "suspend: card lock busy 3 s, sleeping anyway", NULL, NULL);
+	} else {
+		if (!lr_susp) return;
+		sceKernelDelayThread(500000);        /* the Memory Stick settles after the wake */
+		int l = lr_susp_locked;
+		lr_susp_locked = 0;
+		lr_susp = 0;
+		if (l & 2) lr_give(lr_sema);
+		if (l & 1) lr_give(lr_io_sema);
+		lr_tty("resume: card writes allowed", NULL, NULL);
+	}
+}
+/* A save / config write: both card locks (the logs' too: nothing else touches the card meanwhile). 0 = not now
+ * (suspended, below the memory floor, or busy): keep the data pending and retry later. Never log while holding it. */
+int lr_card_begin(const char *who, unsigned timeout_us) {
+	if (!lr_card_ok()) { lr_tty("card write deferred: ", who, lr_susp ? " (suspended)" : " (low memory)"); return 0; }
+	if (!lr_take(lr_io_sema, timeout_us)) { lr_tty("card write deferred: ", who, " (lock busy)"); return 0; }
+	if (!lr_take(lr_sema, timeout_us)) { lr_give(lr_io_sema); lr_tty("card write deferred: ", who, " (lock busy)"); return 0; }
+	if (lr_susp) { lr_give(lr_sema); lr_give(lr_io_sema); return 0; }   /* the power callback came in between */
+	return 1;
+}
+void lr_card_end(void) { lr_give(lr_sema); lr_give(lr_io_sema); }
 
 unsigned lr_tenths(void) {
 	if (!lr_on) return 0;
@@ -64,6 +152,7 @@ static char lr_pend[8192];
 static int lr_pend_len;
 static unsigned long long lr_last_flush;
 static void lr_flush_locked(void) {
+	if (lr_pend_len > 0 && !lr_card_ok()) return;   /* asleep / low memory: the lines stay in RAM */
 	if (lr_pend_len > 0) {
 		lr_append_file(lr_pend, lr_pend_len);
 		lr_pend_len = 0;
@@ -79,7 +168,7 @@ void lr_flush(void) {
 	lr_unlock();
 }
 void lr_flush_due(void) {
-	if (lr_pend_len <= 0 || sceKernelGetSystemTimeWide() - lr_last_flush < 500000ULL) return;
+	if (lr_pend_len <= 0 || sceKernelGetSystemTimeWide() - lr_last_flush < 500000ULL || !lr_card_ok()) return;
 	if (!lr_lock()) return;
 	lr_flush_due_locked();
 	lr_unlock();
@@ -93,7 +182,13 @@ void lr_set_sync(int on) {
 
 static void lr_write(const char *s, int n) {   /* caller holds the lock */
 	if (!lr_on || n <= 0 || lr_size + n > LR_MAX) return;
-	if (lr_sync) lr_append_file(s, n);
+	if (!lr_card_ok()) {   /* asleep / below the memory floor: RAM buffer only (even in sync mode), else stdout */
+		lr_low_lines++;
+		if (lr_pend_len + n <= (int)sizeof lr_pend) { memcpy(lr_pend + lr_pend_len, s, n); lr_pend_len += n; lr_size += n; }
+		else lr_tty("card off (low memory or asleep), RAM buffer full: log line not written: ", s, NULL);
+		return;
+	}
+	if (lr_sync) { if (lr_pend_len > 0) lr_flush_locked(); lr_append_file(s, n); }
 	else {
 		if (lr_pend_len + n > (int)sizeof lr_pend) lr_flush_locked();
 		if (n > (int)sizeof lr_pend) lr_append_file(s, n);
@@ -105,6 +200,7 @@ static void lr_write(const char *s, int n) {   /* caller holds the lock */
 
 static void lr_line_locked(const char *key, const char *value) {
 	if (!lr_on) return;
+	if (lr_card_ok()) { char t[200]; if (lr_low_note(t, sizeof t) > 0) lr_line_locked("warn", t); }
 	if (!strcmp(key, "error")) lr_err = 1;
 	int n = snprintf(lr_buf, sizeof lr_buf, "%s=", key);
 	const char *v = value ? value : "";
@@ -119,7 +215,7 @@ static void lr_line_locked(const char *key, const char *value) {
 	if (*v && budget <= 0) { memcpy(lr_buf + n, " ...", 4); n += 4; }
 	lr_buf[n++] = '\n';
 	const int is_stat = !strcmp(key, "stats") || !strcmp(key, "event");
-	if (is_stat && lr_stat_lines >= LR_ROTATE) lr_rotate();
+	if (is_stat && lr_stat_lines >= LR_ROTATE && lr_card_ok()) lr_rotate();   /* no renames while asleep / low */
 	lr_write(lr_buf, n);
 	if (is_stat) lr_stat_lines++;
 	else if (lr_keep_len + n <= (int)sizeof lr_keep) { memcpy(lr_keep + lr_keep_len, lr_buf, n); lr_keep_len += n; }
@@ -131,7 +227,7 @@ void lr_line(const char *key, const char *value) {
 	lr_unlock();
 }
 
-static void lr_rotate(void) {   /* caller holds the lock */
+static void lr_rotate(void) {   /* caller holds the lock; only while lr_card_ok() */
 	lr_flush_locked();
 	/* new file first (lastrun.new), then lastrun.log -> lastrun.1.log, then lastrun.new -> lastrun.log */
 	char p_new[310], p_old[310];
@@ -175,6 +271,7 @@ void lr_start(const char *path, const char *player, const char *version, const c
 		size_t c = strlen(cwd);
 		snprintf(lr_path, sizeof lr_path, "%s%s%s", cwd, c && cwd[c - 1] != '/' ? "/" : "", path);
 	} else snprintf(lr_path, sizeof lr_path, "%s", path);
+	{ const char *c = strchr(lr_path, ':'); int l = c ? (int)(c - lr_path) + 1 : 0; if (l > 0 && l < (int)sizeof lr_dev) { memcpy(lr_dev, lr_path, l); lr_dev[l] = 0; } }
 	lr_t0 = sceKernelGetSystemTimeWide();
 	SceUID fd = sceIoOpen(lr_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
 	if (fd < 0) return;

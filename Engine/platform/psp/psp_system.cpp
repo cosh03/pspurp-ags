@@ -83,6 +83,8 @@ static unsigned log_size;
 void psp_log(const char *text)
 {
     if (!log_on || !text || log_sema < 0) return;
+    // card-write safety: nothing while asleep (lr_suspend holds log_sema) or below the free-memory floor
+    if (!lr_card_ok()) return;
     SceUInt to = 1000000;
     if (sceKernelWaitSema(log_sema, 1, &to) < 0) return;
     char t[24];
@@ -408,12 +410,15 @@ static int home_watchdog(SceSize, void *)
     psp_leave("home");
 }
 // Sleep/resume: flags only (logged by the main loop). The prefetch thread reopens its file if a read fails.
+// Card-write safety (HW 2026-12-04: a card write across a sleep corrupted the FAT): lr_suspend(1) takes the card
+// locks (lastrun.log, agsdebug.log, saves and other user files via lr_card_begin) and keeps them while the PSP
+// sleeps; lr_suspend(0) gives them back once the wake is complete.
 extern "C" { volatile unsigned psp_resume_gen; }
 static volatile unsigned suspends;
 static int power_callback(int, int flags, void *)
 {
-    if (flags & (PSP_POWER_CB_SUSPENDING | PSP_POWER_CB_STANDBY)) suspends++;
-    else if (flags & PSP_POWER_CB_RESUME_COMPLETE) psp_resume_gen++;
+    if (flags & (PSP_POWER_CB_SUSPENDING | PSP_POWER_CB_STANDBY)) { suspends++; lr_suspend(1); }
+    else if (flags & PSP_POWER_CB_RESUME_COMPLETE) { lr_suspend(0); psp_resume_gen++; }
     return 0;
 }
 static int callback_thread(SceSize, void *)
@@ -623,7 +628,7 @@ void psp_system_init(int *argc, char ***argv)
     if (sceIoGetstat(lp, &st) >= 0) {
         snprintf(log_path, sizeof log_path, "%s/agsdebug.log", game_dir);
         SceUID fd = sceIoOpen(log_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
-        if (fd >= 0) { sceIoClose(fd); log_sema = sceKernelCreateSema("agsdebug", 0, 1, 1, NULL); log_on = 1; }
+        if (fd >= 0) { sceIoClose(fd); log_sema = sceKernelCreateSema("agsdebug", 0, 1, 1, NULL); log_on = 1; lr_set_io_sema(log_sema); }
     }
 
     // cheapest resampler for clips whose rate differs from the 44.1 kHz mix
@@ -725,9 +730,12 @@ static void log_mem_breakdown(const char *when)
     lr_printf("mem", "%s big_by_caller_kb %s", when, top);
 }
 
+extern "C" void psp_card_retry(void); // Common/util/psp_cardwrite.cpp: deferred save / user file writes
 void psp_frame_tick(void)
 {
+    lr_mem_low();      // card-write safety: free-memory floor, polled at most every 250 ms
     lr_flush_due();
+    psp_card_retry();
     if (sw_test_resume > 0 && lr_tenths() >= (unsigned)sw_test_resume * 10)
     {
         sw_test_resume = 0;

@@ -32,6 +32,22 @@ unsigned lr_heap_kb_value(void);
 void lr_set_heap_kb(unsigned kb);                  /* test builds: pretend a smaller heap */
 /* seconds since lr_start, in tenths */
 unsigned lr_tenths(void);
+/* Card-write safety (HW 2026-12-04, see psp_lastrun.c): power callback -> lr_suspend(1) on SUSPENDING/STANDBY,
+ * lr_suspend(0) on RESUME_COMPLETE (the card locks are kept while asleep); below LR_MEM_FLOOR_KB free user memory no
+ * card write at all (log lines stay in the RAM buffer, else stdout; lr_card_begin refuses, the caller keeps its
+ * save / config pending and retries). */
+#define LR_MEM_FLOOR_KB 1024
+void lr_suspend(int on);
+int lr_suspended(void);
+int lr_mem_low(void);                 /* 1 below the floor; polls sceKernelTotalFreeMemSize at most every 250 ms */
+int lr_card_ok(void);                 /* not suspended, not below the floor, extra gate ok */
+void lr_set_gate(int (*ok)(void));    /* optional extra condition for card writes (0 = stdout only) */
+void lr_set_io_sema(int sema);        /* a second log's semaphore (agsdebug.log), held with lastrun's */
+/* save / config write: 1 = both card locks held (call lr_card_end after the close/rename), 0 = not now: keep the data
+ * pending and retry later. Never call lr_line / lr_printf / psp_log while holding it. */
+int lr_card_begin(const char *who, unsigned timeout_us);
+void lr_card_end(void);
+void lr_tty_line(const char *a, const char *b);   /* one line to stdout, never the card */
 #ifdef __cplusplus
 }
 #endif

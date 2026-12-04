@@ -28,6 +28,12 @@
 #include "util/android_file.h"
 #endif
 #include "util/memory_compat.h"
+#if AGS_PLATFORM_OS_PSP
+#include "util/psp_cardwrite.h" // card-write safety: user files are written whole, under the card locks
+extern "C" int lr_card_ok(void);
+extern "C" int lr_card_begin(const char *who, unsigned timeout_us);
+extern "C" void lr_card_end(void);
+#endif
 
 namespace AGS
 {
@@ -43,6 +49,10 @@ bool File::IsDirectory(const String &filename)
 
 bool File::IsFile(const String &filename)
 {
+#if AGS_PLATFORM_OS_PSP
+    const int pst = PspCard::PendingState(filename, nullptr);
+    if (pst >= 0) return pst == 1;
+#endif
     bool res = ags_file_exists(filename.GetCStr()) != 0;
 #if AGS_PLATFORM_OS_ANDROID
     if (!res)
@@ -65,6 +75,11 @@ bool File::IsFileOrDir(const String &filename)
 
 soff_t File::GetFileSize(const String &filename)
 {
+#if AGS_PLATFORM_OS_PSP
+    soff_t psz = 0;
+    const int pst = PspCard::PendingState(filename, &psz);
+    if (pst >= 0) return pst == 1 ? psz : -1;
+#endif
     soff_t size = ags_file_size(filename.GetCStr());
 #if AGS_PLATFORM_OS_ANDROID
     if (size < 0)
@@ -103,6 +118,16 @@ bool File::TestWriteFile(const String &filename)
 
 bool File::TestCreateFile(const String &filename)
 {
+#if AGS_PLATFORM_OS_PSP
+    // a create + remove on the card: only under the card locks; card not available now: assume writable (real
+    // writes are deferred safely by PspCard)
+    if (!lr_card_begin("write test", 3000000))
+        return true;
+    FILE *tf = ags_fopen(filename.GetCStr(), "wb");
+    if (tf) { fclose(tf); ags_file_remove(filename.GetCStr()); }
+    lr_card_end();
+    return tf != nullptr;
+#endif
     FILE *test_file = ags_fopen(filename.GetCStr(), "wb");
     if (test_file)
     {
@@ -115,6 +140,9 @@ bool File::TestCreateFile(const String &filename)
 
 bool File::DeleteFile(const String &filename)
 {
+#if AGS_PLATFORM_OS_PSP
+    { bool ok = false; PspCard::Delete(filename, &ok); return ok; }
+#endif
     if (ags_file_remove(filename.GetCStr()) != 0)
     {
         int err;
@@ -133,11 +161,17 @@ bool File::DeleteFile(const String &filename)
 
 bool File::RenameFile(const String &old_name, const String &new_name, bool overwrite)
 {
+#if AGS_PLATFORM_OS_PSP
+    { bool ok = false; PspCard::Rename(old_name, new_name, overwrite, &ok); return ok; }
+#endif
     return ags_file_rename(old_name.GetCStr(), new_name.GetCStr(), overwrite) == 0;
 }
 
 bool File::CopyFile(const String &src_path, const String &dst_path, bool overwrite)
 {
+#if AGS_PLATFORM_OS_PSP
+    { bool ok = false; PspCard::Copy(src_path, dst_path, overwrite, &ok); return ok; }
+#endif
     return ags_file_copy(src_path.GetCStr(), dst_path.GetCStr(), overwrite) == 0;
 }
 
@@ -224,6 +258,15 @@ std::unique_ptr<IStreamBase> OpenFileStream(const String &filename, FileOpenMode
 {
     std::unique_ptr<StreamBase> fs;
 #if AGS_PLATFORM_OS_PSP
+    // card-write safety: write modes are RAM streams committed whole on close (psp_cardwrite.h); reads of a file
+    // with a pending write / delete / rename see that pending state
+    if ((work_mode & kStream_Write) != 0)
+        return PspCard::OpenWrite(filename, open_mode, work_mode);
+    {
+        bool handled = false;
+        auto ps = PspCard::OpenPendingRead(filename, &handled);
+        if (handled) return ps;
+    }
     // a missing file is no exception here: FileStream would throw, and the first C++ throw makes the unwinder
     // sort its frame tables (about 50 KB of heap) on a path every game takes at startup (user config lookups)
     if (open_mode == kFile_Open && !ags_file_exists(filename.GetCStr()))
