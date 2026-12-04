@@ -39,8 +39,11 @@ void psp_log_room_objects(); // ac/draw.cpp
 PSP_MODULE_INFO("PSPURP AGS", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 PSP_MAIN_THREAD_STACK_SIZE_KB(1024);
-// all user memory but 3 MB (thread stacks: SDL audio, AGS audio, prefetch, callbacks)
+// all user memory but 3 MB (thread stacks: SDL audio, AGS audio, prefetch, callbacks; the HOME menu overlay)
 PSP_HEAP_SIZE_KB(-3072);
+PSP_HEAP_THRESHOLD_SIZE_KB(3072);   // this PSPSDK ignores a negative heap size: the heap is the largest free block minus
+                                    // this threshold (default 512 KB). 3 MB stay outside it: thread stacks, audio and the
+                                    // PSPURP HOME menu's 272 KB overlay (without it HOME fell through to the XMB dialog)
 
 #if __has_include("platform/psp/psp_version.h")
 #include "platform/psp/psp_version.h"
@@ -732,6 +735,7 @@ void psp_frame_tick(void)
     if (!stat_t0) {
         oom_breakdown = log_mem_breakdown;
         stat_t0 = now; lr_milestone("first_frame"); psp_eip_hook = nullptr;
+        lr_printf("mem", "after_init free_kb=%u max_kb=%u (the HOME menu overlay needs a 272 KB block)", (unsigned)sceKernelTotalFreeMemSize() / 1024, (unsigned)sceKernelMaxFreeMemSize() / 1024);
         for (int i = 0; i < PSP_PROF_N; i++) psp_prof_us[i] = 0;
         return;
     }
